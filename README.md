@@ -5,15 +5,21 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - 目标架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 实现进度与已知限制：[docs/roadmap.md](docs/roadmap.md)
 
-## 当前能力（M0–M5；M6 MCP 客户端）
+## 当前能力（M0–M5；M6 MCP 接线 + skills 核心）
 
 - `openbot-core`：Session/Turn/Agent 类型、turn 状态机、durable 事件、审批策略。
 - `openbot-model` / `openbot-model-grok`：Chat Completions / Responses / Anthropic Messages 协议层。
 - `openbot-store`：每 session append-only JSONL、seq 校验、崩溃后尾部半条恢复、目录记录。
 - `openbot-tools`：`shell`、`apply_patch`，含超时、panic 隔离、输出截断与路径边界。
-- `openbot-mcp`（M6 最小切片）：MCP stdio 客户端（initialize / tools.list / tools.call、分页、超时与取消）、
+- `openbot-mcp`（M6）：MCP stdio 客户端（initialize / tools.list / tools.call、分页、超时与取消）、
   `mcp__{server}__{tool}` 目录映射与 Tool 适配；能力缺失、未知协议版本、server 错误、子进程退出
   均返回结构化 `McpError` 或 `ToolError::Unavailable`，不静默返回空目录。
+- MCP 接线（M6）：`AgentSpec.mcp` 配置进入 `ResolvedAgent.mcp` 快照；server 启动期连接
+  `OPENBOT_MCP_SERVERS`，工具注册进统一 `ToolRegistry`；单个 server 失败只降级并写入
+  `McpStartupReport`，不阻断启动。
+- `openbot-skills`（M6）：`SKILL.md` frontmatter 解析（无 YAML 依赖）、确定性目录索引、
+  `render_prompt()` 只输出元数据；`load_skill` 工具按名称读取正文并按需重新校验/截断，
+  无效/重复/超限 skill 记录 `SkillIssue` 而不是静默丢弃。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
 - `openbot-actors::bot`：每 conversation 一个 BotActor；`emit_decision` 结构化路由（硬上限 2 轮）、
   conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
@@ -53,6 +59,8 @@ OPENBOT_API_BASE=https://api.deepseek.com
 OPENBOT_MODEL_PROTOCOL=chat_completions   # chat_completions | messages | responses
 OPENBOT_API_KEY_ENV=DEEPSEEK_API_KEY
 OPENBOT_TOOLS=shell,apply_patch
+OPENBOT_MCP_SERVERS=                      # JSON 数组，见下
+OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
 OPENBOT_APPROVAL=on_risk                   # never | on_risk | always
 OPENBOT_MAX_STEPS=50
 OPENBOT_MAX_TOOL_CALLS=100
@@ -63,6 +71,33 @@ OPENBOT_MOCK_MODE=echo                    # provider=mock 时：echo | hang
 OPENBOT_NODE_ID=local
 OPENBOT_REMOTE_LISTEN=                    # 例如 /ip4/127.0.0.1/tcp/0
 OPENBOT_REMOTE_LEASE_MS=15000
+```
+
+MCP server 配置示例（`OPENBOT_MCP_SERVERS` 是 JSON 数组，工具名进入 `OPENBOT_TOOLS`）：
+
+```bash
+export OPENBOT_MCP_SERVERS='[{"name":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"],"env_from_parent":["MCP_TOKEN"]}]'
+export OPENBOT_TOOLS=shell,apply_patch,mcp__filesystem__read_file
+```
+
+`env_from_parent` 只保存变量名，值从 server 进程环境读取；MCP 子进程默认只继承
+PATH/HOME 等白名单，provider 密钥不会自动透传。
+
+Skills 目录格式（每个子目录一个 `SKILL.md`；索引只含 name/description，正文通过
+`load_skill` 按需加载）：
+
+```text
+skills/
+  release-notes/
+    SKILL.md     # frontmatter: name, description; 正文是加载后才进入上下文的指令
+```
+
+库级接入方式（server 接线待做）：
+
+```rust
+let index = std::sync::Arc::new(openbot_skills::SkillIndex::load("skills"));
+prompt.push(index.render_prompt());
+tools.register(openbot_skills::load_skill_tool(index))?;
 ```
 
 ## 验证
@@ -119,6 +154,7 @@ crates/
   openbot-memory    长期记忆 + provenance
   openbot-a2a       Agent Card + JSON-RPC + TaskStore
   openbot-mcp        MCP stdio client + tool catalog
+  openbot-skills     SKILL.md index + progressive loading
   openbot-actors    Supervisor/Session/Writer/Worker + Bot
   openbot-gateway   HTTP/SSE/UI
   openbot-server    组合根与二进制
@@ -131,6 +167,7 @@ docs/
 ## 已知限制
 
 M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
-仍是边界；M6 只完成了 MCP client/catalog（server 配置接入、skills、code mode、完整 UI 待做）；
-A2A 侧审批续接/task continuation/Agent Card 鉴权未做。
+仍是边界；M6 已完成 MCP client/catalog + server 接线与 skills 索引/渐进加载（skills 尚未接入
+AgentSpec/server prompt、per-session MCP 隔离、boa code mode、完整 UI 待做）；A2A 侧审批续接/
+task continuation/Agent Card 鉴权未做。
 memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。

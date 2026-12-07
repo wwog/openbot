@@ -9,6 +9,7 @@ use serde_json::json;
 
 fn command() -> McpServerCommand {
     McpServerCommand::new(env!("CARGO_BIN_EXE_fake_mcp_server"))
+        .with_env("MCP_TEST_TOKEN", "visible-to-server")
 }
 
 async fn connect() -> Arc<McpClient> {
@@ -36,7 +37,10 @@ async fn stdio_handshake_catalog_and_tool_call_round_trip() {
         .iter()
         .map(|entry| entry.callable_name.as_str())
         .collect();
-    assert_eq!(names, ["mcp__fake__crash", "mcp__fake__echo"]);
+    assert_eq!(
+        names,
+        ["mcp__fake__crash", "mcp__fake__echo", "mcp__fake__env"]
+    );
 
     let echo = catalog.entry("mcp__fake__echo").unwrap();
     assert_eq!(echo.raw_name, "echo");
@@ -56,8 +60,47 @@ async fn stdio_handshake_catalog_and_tool_call_round_trip() {
     assert!(!output.is_error);
     assert!(!output.truncated);
 
+    // 显式 env 可见；父进程的 provider/构建环境不应透传给 MCP server。
+    let explicit = registry
+        .execute(
+            "mcp__fake__env",
+            ToolContext::new("."),
+            json!({ "name": "MCP_TEST_TOKEN" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(explicit.text_content(), "set");
+
+    let scrubbed = registry
+        .execute(
+            "mcp__fake__env",
+            ToolContext::new("."),
+            json!({ "name": "CARGO_MANIFEST_DIR" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scrubbed.text_content(), "unset");
+
     client.shutdown().await.unwrap();
     assert!(client.is_closed());
+}
+
+#[tokio::test]
+async fn catalog_connect_stdio_builds_working_tool_adapters() {
+    let catalog = McpToolCatalog::connect_stdio("fake", &command(), McpClientConfig::default())
+        .await
+        .expect("spawn + handshake + catalog");
+    let echo = catalog
+        .tools()
+        .into_iter()
+        .find(|tool| tool.name() == "mcp__fake__echo")
+        .expect("echo tool");
+
+    let output = echo
+        .execute(ToolContext::new("."), json!({ "text": "via connector" }))
+        .await
+        .unwrap();
+    assert_eq!(output.text_content(), "echo: via connector");
 }
 
 #[tokio::test]

@@ -2,7 +2,8 @@
 //! AgentSpec 只描述“是什么”：模型、提示词、工具策略、限制、安全画像。
 //! 不负责运行、provider 解析、会话状态；content_hash 用于事件与可复现。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,41 @@ impl Default for SecurityProfile {
     }
 }
 
+/// 一个 MCP server 的不可变配置引用。
+/// AgentSpec 只存 secret 变量名（`env_from_parent`），不存密钥值；
+/// `env` 仅用于非敏感字面量，会进入 content_hash。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerRef {
+    /// 模型可见工具前缀 `mcp__{name}__` 的来源；只允许 `[A-Za-z0-9_-]`。
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// 非敏感字面量环境变量；敏感值必须用 `env_from_parent`。
+    /// 注意 `args` 会出现在 Debug 输出，密钥同样不能放在参数里。
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// 启动时从父进程读取的环境变量名；只存名字，不存值。
+    #[serde(default)]
+    pub env_from_parent: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+}
+
+impl fmt::Debug for McpServerRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // 即使调用方误把密钥放进 env，也不能通过 Debug 进日志/事件。
+        f.debug_struct("McpServerRef")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .field("env_from_parent", &self.env_from_parent)
+            .field("cwd", &self.cwd)
+            .finish()
+    }
+}
+
 /// 不可变、版本化的 Agent 定义。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSpec {
@@ -124,6 +160,9 @@ pub struct AgentSpec {
     pub model: ModelRef,
     pub prompt: PromptPlan,
     pub tools: ToolPolicy,
+    /// MCP server 配置；连接由组合根建立，spec 本身不持有进程/连接。
+    #[serde(default)]
+    pub mcp: Vec<McpServerRef>,
     pub limits: AgentLimits,
     pub security: SecurityProfile,
     pub metadata: BTreeMap<String, String>,
@@ -139,12 +178,20 @@ impl AgentSpec {
             model,
             prompt,
             tools: ToolPolicy::default(),
+            mcp: Vec::new(),
             limits: AgentLimits::default(),
             security: SecurityProfile::default(),
             metadata: BTreeMap::new(),
         };
         spec.content_hash = spec.compute_content_hash();
         spec
+    }
+
+    #[must_use]
+    pub fn with_mcp(mut self, mcp: Vec<McpServerRef>) -> Self {
+        self.mcp = mcp;
+        self.content_hash = self.compute_content_hash();
+        self
     }
 
     #[must_use]
@@ -188,6 +235,13 @@ impl AgentSpec {
         // 白/黑名单是集合语义，排序后哈希，避免顺序造成假版本。
         canonical.tools.allow.sort();
         canonical.tools.deny.sort();
+        // server 顺序不影响能力；按 name 排序避免配置重排产生假版本。
+        canonical
+            .mcp
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        for server in &mut canonical.mcp {
+            server.env_from_parent.sort();
+        }
         let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
         let digest = Sha256::digest(bytes);
         digest
@@ -219,6 +273,56 @@ impl AgentSpec {
         for name in self.tools.allow.iter().chain(self.tools.deny.iter()) {
             if name.trim().is_empty() {
                 return Err(SpecError::new("tool names must be non-empty"));
+            }
+        }
+        let mut mcp_names = HashSet::new();
+        for server in &self.mcp {
+            if server.name.trim().is_empty() {
+                return Err(SpecError::new("mcp server name must be non-empty"));
+            }
+            if !server.name.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+            }) {
+                return Err(SpecError::new(format!(
+                    "mcp server name `{}` must match [A-Za-z0-9_-]",
+                    server.name
+                )));
+            }
+            if !mcp_names.insert(server.name.clone()) {
+                return Err(SpecError::new(format!(
+                    "duplicate mcp server name `{}`",
+                    server.name
+                )));
+            }
+            if server.command.trim().is_empty() {
+                return Err(SpecError::new(format!(
+                    "mcp server `{}` command must be non-empty",
+                    server.name
+                )));
+            }
+            let mut env_names = HashSet::new();
+            for key in server.env.keys() {
+                if key.trim().is_empty() {
+                    return Err(SpecError::new(format!(
+                        "mcp server `{}` has an empty env name",
+                        server.name
+                    )));
+                }
+                env_names.insert(key.clone());
+            }
+            for key in &server.env_from_parent {
+                if key.trim().is_empty() {
+                    return Err(SpecError::new(format!(
+                        "mcp server `{}` has an empty env_from_parent name",
+                        server.name
+                    )));
+                }
+                if !env_names.insert(key.clone()) {
+                    return Err(SpecError::new(format!(
+                        "mcp server `{}` configures env `{key}` twice",
+                        server.name
+                    )));
+                }
             }
         }
         let expected = self.compute_content_hash();

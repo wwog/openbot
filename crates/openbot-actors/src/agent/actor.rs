@@ -25,6 +25,8 @@ pub struct AgentHealthInfo {
     pub model: String,
     pub provider: String,
     pub tool_count: usize,
+    /// AgentSpec 中配置的 MCP server 数；不代表当前已连接。
+    pub mcp_server_count: usize,
     pub content_hash: String,
 }
 
@@ -74,6 +76,7 @@ impl Message<AgentHealth> for AgentActor {
                 .tools
                 .definitions(&self.resolved.spec.tools)
                 .len(),
+            mcp_server_count: self.resolved.mcp.len(),
             content_hash: self.resolved.spec.content_hash.clone(),
         }
     }

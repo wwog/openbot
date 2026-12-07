@@ -5,7 +5,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use openbot_core::ApprovalPolicy;
+use openbot_core::{ApprovalPolicy, McpServerRef};
 use openbot_model::ModelProtocol;
 
 /// 启动配置。
@@ -23,6 +23,10 @@ pub struct ServerConfig {
     pub api_key_env: String,
     pub system_prompt: String,
     pub allowed_tools: Vec<String>,
+    /// AgentSpec 的 MCP server 配置；密钥只存变量名。
+    pub mcp_servers: Vec<McpServerRef>,
+    /// 单个 MCP 请求/握手超时。
+    pub mcp_timeout_ms: u64,
     pub approval: ApprovalPolicy,
     pub max_steps: u32,
     pub max_tool_calls: u32,
@@ -80,6 +84,13 @@ impl ServerConfig {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let mcp_timeout_ms = env_u64("OPENBOT_MCP_TIMEOUT_MS", 10_000)?;
+        if mcp_timeout_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "OPENBOT_MCP_TIMEOUT_MS",
+                "must be greater than zero".to_owned(),
+            ));
+        }
 
         Ok(Self {
             bind,
@@ -97,6 +108,8 @@ impl ServerConfig {
                 "你是 OpenBot 编码 Agent。用中文简洁回答。需要查看或修改工作区时使用工具；高风险操作会请求审批。不要伪造工具输出，完成后总结改动和验证结果。",
             ),
             allowed_tools,
+            mcp_servers: parse_mcp_servers_env()?,
+            mcp_timeout_ms,
             approval,
             max_steps: env_u32("OPENBOT_MAX_STEPS", 50)?,
             max_tool_calls: env_u32("OPENBOT_MAX_TOOL_CALLS", 100)?,
@@ -119,6 +132,21 @@ impl ServerConfig {
 
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+/// `OPENBOT_MCP_SERVERS`：JSON 数组；空值表示禁用 MCP。
+fn parse_mcp_servers_env() -> Result<Vec<McpServerRef>, ConfigError> {
+    let Ok(raw) = std::env::var("OPENBOT_MCP_SERVERS") else {
+        return Ok(Vec::new());
+    };
+    parse_mcp_servers(&raw).map_err(|error| ConfigError::Invalid("OPENBOT_MCP_SERVERS", error))
+}
+
+fn parse_mcp_servers(raw: &str) -> Result<Vec<McpServerRef>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<McpServerRef>>(raw).map_err(|error| error.to_string())
 }
 
 fn env_u32(name: &'static str, default: u32) -> Result<u32, ConfigError> {

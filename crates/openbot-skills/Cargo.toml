@@ -1,0 +1,19 @@
+[package]
+name = "openbot-skills"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "SKILL.md indexing and progressive loading for OpenBot"
+
+[dependencies]
+openbot-core = { workspace = true }
+openbot-model = { workspace = true }
+openbot-tools = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

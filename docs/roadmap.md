@@ -191,7 +191,7 @@ M5 已知边界（不阻塞 M6）：
 
 ## 2.5 M6 清单与边界
 
-已完成（MCP 最小切片）：
+已完成（MCP 客户端 + server 接线）：
 
 - `openbot-mcp`：MCP stdio 客户端，`initialize`/`notifications/initialized`、`tools/list`（cursor 分页、
   游标循环检测、页数/工具数上限）、`tools/call`；请求 id 乱序关联，写读均有超时。
@@ -199,18 +199,35 @@ M5 已知边界（不阻塞 M6）：
   annotations → 风险（destructive > readOnly）、重复模型名跳过并记录 `McpCatalogIssue`。
 - Tool 适配：raw 名称回传、text/image 内容块映射、audio/resource 等显式文本标记、结构化输出回退、
   输出预算截断；注册进 `ToolRegistry` 后走统一的超时/取消/审批路径。
+- 进程安全：stdio 子进程环境先 clear，再继承 PATH/HOME 等白名单，最后叠加显式 `with_env`；
+  provider 密钥不会默认透传给 MCP server。
 - 显式降级：tools capability 缺失、未知协议版本、server JSON-RPC error、server→client 请求
   （回 `METHOD_NOT_FOUND` 并发布通知）、transport EOF、超时/取消都返回结构化 `McpError`；
   子进程崩溃经适配器变为 `ToolError::Unavailable`，不挂起 turn。
 - 契约测试：initialize/tools wire golden、分页与游标循环、乱序并发响应、超时清理 + `notifications/cancelled`、
   capability/版本门禁、真实 stdio 子进程 round-trip 与崩溃恢复。
+- Agent 配置：`AgentSpec.mcp: Vec<McpServerRef>` 参与 content_hash；校验 server 名/命令/env 冲突；
+  `ResolvedAgent.mcp` 固定配置快照，`AgentHealth` 暴露 `mcp_server_count`。
+- Server 接线：`OPENBOT_MCP_SERVERS` JSON → AgentSpec；启动期并行连接并按配置顺序注册工具；
+  `env_from_parent` 只解析变量名；单 server 失败/工具名冲突只降级进 `McpStartupReport`，不阻断启动；
+  `ServerApp` 暴露报告，allowlist 在降级时允许缺失的 `mcp__` 工具、内置工具拼写仍 fail fast。
+- 接线契约测试：JSON 配置解析、spec 校验/hash golden、connector 注册/冲突/降级、真实 spawn 失败经
+  `compose` 进入报告。
+- `openbot-skills`：`SKILL.md` frontmatter 解析（引号/块标量/CRLF/BOM，无 YAML 依赖）、
+  确定性目录扫描、重复/无效/超大 skill 的 `SkillIssue`、1MB 文件与 256 skill 上限。
+- 渐进加载：`SkillIndex::render_prompt()` 只输出 name/description 并受字符预算约束；
+  `load_skill` 工具按名称读取正文，重新校验 frontmatter 名称、截断输出；prompt 与工具共享同一索引。
+- skills 契约测试：metadata 解析、索引排序/去重/issue、prompt 不含正文、正文按需读取并感知磁盘更新、
+  ToolRegistry 端到端加载。
 
 M6 已知边界（不阻塞下一阶段）：
 
-- MCP server 配置尚未接入 `AgentSpec`/`ResolvedAgent` 与 server 的工具构建；当前是库级 API。
+- skills 尚未接入 `AgentSpec`/`ResolvedAgent` 与 server prompt/tool registry；当前是库级 API。
+- MCP 连接是进程级、按默认 Agent 配置共享；per-session 隔离、`McpScope::Agent` 显式共享、
+  多 Agent 独立 MCP 目录尚未做。
 - `notifications/tools/list_changed` 只转发，不自动刷新目录；resources/prompts、HTTP/OAuth transport、
   server→client sampling/roots 未实现。
-- skills（`SKILL.md` 索引/渐进加载）、boa code mode、完整 UI 仍待做。
+- skills 接线、boa code mode、完整 UI 仍待做。
 
 ## 3. 架构偏差（需在后续阶段收敛）
 
@@ -222,6 +239,7 @@ M6 已知边界（不阻塞下一阶段）：
 | Tool 形态 | `shell`/`apply_patch` 统一 JSON function | 接 freeform 时由 adapter 降级并记录 `Diagnostic::Degraded` |
 | 审批 resolver | oneshot + actor timer | M2 接 UI/A2A 时增加 deadline 展示与审计 |
 | 归档 | 停止 actor + 写 `SessionArchived` | M4 drain/restore 与目录状态对齐 |
+| MCP 连接粒度 | 组合根启动期按默认 Agent 配置连接，进程内共享 | M6 后续加 per-session 隔离与 `McpScope` |
 
 ## 4. 下一阶段
 
@@ -231,7 +249,7 @@ M6 已知边界（不阻塞下一阶段）：
 | M3 | A2A server + Agent Card + TaskStore（已完成） | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
 | M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
 | M5 | kameo remote + NodeActor + EventSink（已完成；跨进程 placement 边界） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
-| M6 | MCP + skills + boa code mode + 完整 UI（MCP client/catalog 已完成；其余待做） | 降级/预算终止可测；安全测试通过 |
+| M6 | MCP + skills + boa code mode + 完整 UI（MCP 接线、skills 索引/渐进加载已完成；skills 接线/boa/UI 待做） | 降级/预算终止可测；安全测试通过 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 

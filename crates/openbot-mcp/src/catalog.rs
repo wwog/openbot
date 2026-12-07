@@ -106,6 +106,22 @@ impl std::fmt::Debug for McpToolCatalog {
 }
 
 impl McpToolCatalog {
+    /// 便捷入口：spawn stdio server、完成握手并拉取目录。
+    /// 组合根用它把 `McpServerRef` 变成可注册的 Tool 集合。
+    pub async fn connect_stdio(
+        server: impl Into<String>,
+        command: &crate::transport::McpServerCommand,
+        config: crate::client::McpClientConfig,
+    ) -> Result<Self, McpError> {
+        let transport = crate::transport::StdioTransport::spawn(command).map_err(|error| {
+            McpError::Transport {
+                message: error.to_string(),
+            }
+        })?;
+        let client = Arc::new(McpClient::connect(Arc::new(transport), config).await?);
+        Self::load(server, client).await
+    }
+
     /// 拉取并映射工具；list_tools 失败或能力缺失向上返回错误。
     pub async fn load(server: impl Into<String>, client: Arc<McpClient>) -> Result<Self, McpError> {
         let server = server.into();

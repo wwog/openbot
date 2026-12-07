@@ -2640,6 +2640,7 @@ dependencies = [
  "openbot-actors",
  "openbot-core",
  "openbot-gateway",
+ "openbot-mcp",
  "openbot-memory",
  "openbot-model",
  "openbot-model-grok",
@@ -2647,6 +2648,7 @@ dependencies = [
  "openbot-testkit",
  "openbot-tools",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -2654,6 +2656,20 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "openbot-skills"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "openbot-core",
+ "openbot-model",
+ "openbot-tools",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

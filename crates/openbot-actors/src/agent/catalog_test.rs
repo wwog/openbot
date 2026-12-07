@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use openbot_core::{AgentId, ApprovalPolicy, ModelRef, PromptPlan, ToolPolicy};
+use openbot_core::{AgentId, ApprovalPolicy, McpServerRef, ModelRef, PromptPlan, ToolPolicy};
 use openbot_testkit::fake_model::FakeModelProvider;
 
 use super::*;
@@ -76,6 +76,27 @@ fn resolve_returns_provider_and_tool_catalog() {
         .expect("resolve");
     assert_eq!(resolved.agent_ref(), reference);
     assert_eq!(resolved.resolved_at_ms, 42);
+}
+
+#[test]
+fn resolve_snapshots_mcp_servers_from_the_spec() {
+    let mut spec = spec(1).with_mcp(vec![McpServerRef {
+        name: "filesystem".to_owned(),
+        command: "server-filesystem".to_owned(),
+        args: vec!["/tmp".to_owned()],
+        ..McpServerRef::default()
+    }]);
+    spec.content_hash = spec.compute_content_hash();
+
+    let mut catalog = AgentCatalog::new();
+    let reference = catalog.register(spec).expect("register");
+    let resolved = catalog
+        .resolve(&reference, &resolver(), Arc::new(ToolRegistry::new()), 0)
+        .expect("resolve");
+
+    assert_eq!(resolved.mcp.len(), 1);
+    assert_eq!(resolved.mcp.server_names(), vec!["filesystem"]);
+    assert!(!resolved.mcp.is_empty());
 }
 
 #[test]

@@ -4,8 +4,10 @@
 
 mod actor;
 mod catalog;
+mod mcp;
 
 pub use actor::{AgentActor, AgentHealth, AgentHealthInfo, ResolveAgent, spawn_agent_actor};
 pub use catalog::{
     AgentCatalog, AgentError, ProviderResolver, ResolvedAgent, StaticProviderResolver,
 };
+pub use mcp::McpConfig;

@@ -18,6 +18,45 @@ use tokio::sync::Mutex;
 /// 单行 MCP 消息上限；超过即判定流损坏，避免无界内存。
 pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
+/// 子进程默认继承的父环境；provider/MCP 密钥不在其中。
+#[cfg(not(windows))]
+const DEFAULT_INHERITED_ENV: &[&str] = &[
+    "__CF_USER_TEXT_ENCODING",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "USER",
+];
+
+#[cfg(windows)]
+const DEFAULT_INHERITED_ENV: &[&str] = &[
+    "APPDATA",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+];
+
 /// 传输错误；Encode 表示本地消息无法序列化，Decode 表示对端线格式损坏。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum McpTransportError {
@@ -40,6 +79,8 @@ pub trait McpTransport: Send + Sync {
 }
 
 /// stdio server 启动配置；`Debug` 不打印 env 值，避免密钥进日志。
+/// 子进程默认只继承 PATH/HOME 等基础变量；API token 必须显式 `with_env`，
+/// 不能依赖父进程环境，否则 MCP server 会拿到 provider 密钥。
 #[derive(Clone, PartialEq, Eq)]
 pub struct McpServerCommand {
     pub program: PathBuf,
@@ -109,9 +150,8 @@ impl StdioTransport {
     /// 启动 server；失败发生在 spawn 阶段时返回 Io，不留下半初始化状态。
     pub fn spawn(command: &McpServerCommand) -> Result<Self, McpTransportError> {
         let mut process = Command::new(&command.program);
+        configure_environment(&mut process, command);
         process
-            .args(&command.args)
-            .envs(&command.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -237,6 +277,17 @@ impl McpTransport for StdioTransport {
             )),
         }
     }
+}
+
+/// 环境白名单：先 clear，再继承基础变量，最后叠加显式配置。
+fn configure_environment(process: &mut Command, command: &McpServerCommand) {
+    process.env_clear().args(&command.args);
+    for name in DEFAULT_INHERITED_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            process.env(name, value);
+        }
+    }
+    process.envs(&command.env);
 }
 
 /// 读取一行，去掉换行；EOF 时返回 None。超过上限判定流损坏。

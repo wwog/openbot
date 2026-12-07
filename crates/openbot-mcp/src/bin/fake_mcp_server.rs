@@ -53,6 +53,15 @@ fn main() {
                             "name": "crash",
                             "description": "Terminate the server process",
                             "inputSchema": { "type": "object", "properties": {} }
+                        },
+                        {
+                            "name": "env",
+                            "description": "Report whether an environment variable is set",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": { "name": { "type": "string" } },
+                                "required": ["name"]
+                            }
                         }
                     ]
                 }),
@@ -81,6 +90,20 @@ fn tool_call(message: &Value) -> Result<Value, (i64, String)> {
             }))
         }
         "crash" => std::process::exit(7),
+        "env" => {
+            let variable = message["params"]["arguments"]["name"]
+                .as_str()
+                .unwrap_or("");
+            let text = if std::env::var_os(variable).is_some() {
+                "set"
+            } else {
+                "unset"
+            };
+            Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false
+            }))
+        }
         other => Err((-32602, format!("unknown tool `{other}`"))),
     }
 }

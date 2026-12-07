@@ -29,7 +29,7 @@ pub use outcome::{
     CancelReason, IncompleteReason, TurnError, TurnErrorKind, TurnOutcome, TurnUsage,
 };
 pub use spec::{
-    AgentLimits, AgentSpec, ModelRef, PromptPlan, SandboxMode, SecurityProfile, SessionRecord,
-    SessionSpec, SessionStatus, SpecError, ToolPolicy,
+    AgentLimits, AgentSpec, McpServerRef, ModelRef, PromptPlan, SandboxMode, SecurityProfile,
+    SessionRecord, SessionSpec, SessionStatus, SpecError, ToolPolicy,
 };
 pub use turn::{TransitionError, Turn, TurnBudget, TurnEvent, TurnKind, TurnState};

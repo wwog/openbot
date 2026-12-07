@@ -2,6 +2,7 @@
 //! 只在这里绑定具体实现；actors/gateway 不依赖 server。
 
 pub mod config;
+pub mod mcp_tools;
 pub mod mock_provider;
 pub mod providers;
 pub mod supervisord;
@@ -26,6 +27,7 @@ use openbot_store::{
 use openbot_tools::ToolRegistry;
 
 use crate::config::ServerConfig;
+use crate::mcp_tools::McpStartupReport;
 use crate::providers::{ProviderError, build_agent, build_bot_spec, build_tools};
 
 /// 组装完成的服务器组件；bin 只需要 router。
@@ -36,6 +38,8 @@ pub struct ServerApp {
     pub log: Arc<dyn SessionLog>,
     pub default_agent: AgentRef,
     pub bot_bus: BotBus,
+    /// 启动期 MCP 连接结果；供组合方观测降级。
+    pub mcp: McpStartupReport,
 }
 
 /// A2A 组合参数；TaskStore 由组合根提供。
@@ -60,7 +64,7 @@ pub enum ServerError {
 pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let (agent, providers) = build_agent(config)?;
     let bot_spec = build_bot_spec(config, agent.agent_ref());
-    let tools = build_tools(config)?;
+    let built_tools = build_tools(config, &agent.mcp).await?;
     tokio::fs::create_dir_all(&config.data_dir)
         .await
         .map_err(|error| ServerError::DataDir(error.to_string()))?;
@@ -88,7 +92,7 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     compose_with(
         agent,
         Arc::new(providers),
-        Arc::new(tools),
+        Arc::new(built_tools.registry),
         log,
         records,
         EventBus::default(),
@@ -99,6 +103,10 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         a2a,
     )
     .await
+    .map(|mut app| {
+        app.mcp = built_tools.mcp;
+        app
+    })
 }
 
 /// 组合入口；测试可注入内存 store/fake provider。
@@ -170,6 +178,7 @@ pub async fn compose_with(
         log,
         default_agent,
         bot_bus,
+        mcp: McpStartupReport::default(),
     })
 }
 

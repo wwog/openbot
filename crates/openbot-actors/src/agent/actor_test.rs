@@ -45,4 +45,5 @@ async fn actor_returns_same_snapshot_and_health() {
     assert_eq!(health.agent, snapshot.agent_ref());
     assert_eq!(health.model, "fake-model");
     assert_eq!(health.tool_count, 0);
+    assert_eq!(health.mcp_server_count, 0);
 }

@@ -7,9 +7,10 @@ pub mod catalog;
 pub mod client;
 pub mod error;
 pub mod protocol;
+mod rpc;
 pub mod transport;
 
-pub use catalog::{McpCatalogIssue, McpToolCatalog, McpToolEntry};
+pub use catalog::{MCP_TOOL_PREFIX, McpCatalogIssue, McpToolCatalog, McpToolEntry};
 pub use client::{McpClient, McpClientConfig, McpNotification};
 pub use error::McpError;
 pub use protocol::{

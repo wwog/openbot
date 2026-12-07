@@ -7,13 +7,15 @@ use std::time::Duration;
 
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_core::{
-    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, ModelRef, PromptPlan, ToolPolicy,
+    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, McpServerRef, ModelRef, PromptPlan,
+    ToolPolicy,
 };
 use openbot_model::{ModelConfig, ModelProvider};
 use openbot_model_grok::GrokModel;
 use openbot_tools::{ApplyPatchTool, ShellTool, ToolRegistry};
 
 use crate::config::ServerConfig;
+use crate::mcp_tools::{McpStartupReport, McpToolConnector, StdioMcpConnector, register_mcp_tools};
 use crate::mock_provider::{MockMode, mock_provider};
 
 /// provider/agent 构造错误；不包含密钥值。
@@ -23,6 +25,8 @@ pub enum ProviderError {
     MissingKey(String),
     #[error("failed to build model provider: {0}")]
     Model(String),
+    #[error("invalid agent spec: {0}")]
+    InvalidAgentSpec(String),
     #[error("tool {0} is not registered")]
     UnknownTool(String),
 }
@@ -58,8 +62,15 @@ pub fn build_provider(config: &ServerConfig) -> Result<BuiltProvider, ProviderEr
     })
 }
 
+/// 内置工具 + MCP 工具构建结果；`mcp` 必须可观测，不能只写日志。
+#[derive(Debug)]
+pub struct BuiltTools {
+    pub registry: ToolRegistry,
+    pub mcp: McpStartupReport,
+}
+
 /// 内置工具集；shell 与 apply_patch 共用 session cwd。
-pub fn build_tools(config: &ServerConfig) -> Result<ToolRegistry, ProviderError> {
+fn builtin_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry
         .register(Arc::new(ShellTool::new()))
@@ -67,12 +78,43 @@ pub fn build_tools(config: &ServerConfig) -> Result<ToolRegistry, ProviderError>
     registry
         .register(Arc::new(ApplyPatchTool::new()))
         .expect("apply_patch tool name is unique");
+    registry
+}
+
+/// 启动期构建：内置工具 + AgentSpec.mcp 中配置的 MCP server。
+pub async fn build_tools(
+    config: &ServerConfig,
+    mcp_servers: &[McpServerRef],
+) -> Result<BuiltTools, ProviderError> {
+    let connector = StdioMcpConnector::new(Duration::from_millis(config.mcp_timeout_ms));
+    build_tools_with(config, mcp_servers, &connector).await
+}
+
+/// 可注入 connector 的构建入口；server 契约测试使用进程内 fake。
+pub async fn build_tools_with(
+    config: &ServerConfig,
+    mcp_servers: &[McpServerRef],
+    connector: &dyn McpToolConnector,
+) -> Result<BuiltTools, ProviderError> {
+    let mut registry = builtin_registry();
+    let report = register_mcp_tools(&mut registry, mcp_servers, connector).await;
+
+    // 有 server 降级时，允许 allowlist 中的 mcp__ 工具缺失（运行期不可见）；
+    // 内置工具名仍然 fail fast，避免拼写错误静默通过。
+    let degraded = report.is_degraded();
     for name in &config.allowed_tools {
-        if !registry.contains(name) {
-            return Err(ProviderError::UnknownTool(name.clone()));
+        if registry.contains(name) {
+            continue;
         }
+        if degraded && name.starts_with(openbot_mcp::MCP_TOOL_PREFIX) {
+            continue;
+        }
+        return Err(ProviderError::UnknownTool(name.clone()));
     }
-    Ok(registry)
+    Ok(BuiltTools {
+        registry,
+        mcp: report,
+    })
 }
 
 /// 构造默认 BotSpec；与 Agent 共用模型端点，路由只调用 emit_decision。
@@ -116,7 +158,10 @@ pub fn build_agent(
             built.provider,
         );
     }
-    Ok((agent_spec(config, model), resolver))
+    let spec = agent_spec(config, model);
+    spec.validate()
+        .map_err(|error| ProviderError::InvalidAgentSpec(error.to_string()))?;
+    Ok((spec, resolver))
 }
 
 fn model_ref(config: &ServerConfig) -> ModelRef {
@@ -144,6 +189,7 @@ pub fn agent_spec(config: &ServerConfig, model: ModelRef) -> AgentSpec {
         deny: Vec::new(),
         approval: config.approval.clone(),
     })
+    .with_mcp(config.mcp_servers.clone())
     .with_limits(AgentLimits {
         max_steps: config.max_steps,
         max_tool_calls: config.max_tool_calls,

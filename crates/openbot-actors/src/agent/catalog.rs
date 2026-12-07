@@ -9,6 +9,8 @@ use openbot_core::{AgentRef, AgentSpec, ModelRef};
 use openbot_model::ModelProvider;
 use openbot_tools::ToolRegistry;
 
+use super::mcp::McpConfig;
+
 /// provider 解析错误。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AgentError {
@@ -68,6 +70,8 @@ pub struct ResolvedAgent {
     pub spec: Arc<AgentSpec>,
     pub provider: Arc<dyn ModelProvider>,
     pub tools: Arc<ToolRegistry>,
+    /// AgentSpec.mcp 的不可变快照；连接由组合根建立。
+    pub mcp: Arc<McpConfig>,
     pub resolved_at_ms: u64,
 }
 
@@ -77,6 +81,7 @@ impl std::fmt::Debug for ResolvedAgent {
             .field("agent", &self.spec.agent_ref())
             .field("model", &self.spec.model)
             .field("tools", &self.spec.tools)
+            .field("mcp_servers", &self.mcp.server_names())
             .finish()
     }
 }
@@ -141,10 +146,12 @@ impl AgentCatalog {
             .get(reference)
             .ok_or_else(|| AgentError::NotFound(reference.clone()))?;
         let provider = providers.resolve(&spec.model)?;
+        let mcp = Arc::new(McpConfig::new(spec.mcp.clone()));
         Ok(Arc::new(ResolvedAgent {
             spec,
             provider,
             tools,
+            mcp,
             resolved_at_ms: now_ms,
         }))
     }

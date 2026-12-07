@@ -484,11 +484,11 @@ async fn dropped_request_is_removed_and_signals_cancellation() {
         result = &mut call => panic!("call unexpectedly completed: {result:?}"),
         () = tokio::time::sleep(Duration::from_millis(50)) => {}
     }
-    assert_eq!(client.inner.state.lock().unwrap().pending.len(), 1);
+    assert_eq!(client.rpc.pending_count(), 1);
 
     // registry 取消工具时会 abort future；pending 必须立即清理。
     drop(call);
-    assert_eq!(client.inner.state.lock().unwrap().pending.len(), 0);
+    assert_eq!(client.rpc.pending_count(), 0);
 
     wait_until(|| {
         transport.sent().iter().any(|message| {

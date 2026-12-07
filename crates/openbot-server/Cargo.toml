@@ -12,6 +12,7 @@ openbot-actors = { workspace = true }
 openbot-core = { workspace = true }
 openbot-gateway = { workspace = true }
 openbot-memory = { workspace = true }
+openbot-mcp = { workspace = true }
 openbot-model = { workspace = true }
 openbot-model-grok = { workspace = true }
 openbot-store = { workspace = true }
@@ -23,6 +24,7 @@ futures-util = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio-util = { workspace = true }
 kameo = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

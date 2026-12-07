@@ -8,6 +8,7 @@ members = [
     "crates/openbot-testkit",
     "crates/openbot-tools",
     "crates/openbot-mcp",
+    "crates/openbot-skills",
     "crates/openbot-memory",
     "crates/openbot-a2a",
     "crates/openbot-actors",
@@ -28,6 +29,7 @@ openbot-store = { path = "crates/openbot-store" }
 openbot-testkit = { path = "crates/openbot-testkit" }
 openbot-tools = { path = "crates/openbot-tools" }
 openbot-mcp = { path = "crates/openbot-mcp" }
+openbot-skills = { path = "crates/openbot-skills" }
 openbot-memory = { path = "crates/openbot-memory" }
 openbot-a2a = { path = "crates/openbot-a2a" }
 openbot-actors = { path = "crates/openbot-actors" }
