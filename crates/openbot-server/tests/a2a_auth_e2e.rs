@@ -87,9 +87,14 @@ async fn a2a_bearer_auth_and_rate_limit_are_enforced_end_to_end() {
         .json()
         .await
         .expect("card json");
-    assert_eq!(card["securitySchemes"]["bearerAuth"]["type"], "http");
-    assert_eq!(card["securitySchemes"]["bearerAuth"]["scheme"], "bearer");
-    assert_eq!(card["security"], json!([{ "bearerAuth": [] }]));
+    assert_eq!(
+        card["securitySchemes"]["bearerAuth"]["httpAuthSecurityScheme"]["scheme"],
+        "bearer"
+    );
+    assert_eq!(
+        card["securityRequirements"],
+        json!([{ "schemes": { "bearerAuth": {} } }])
+    );
 
     let missing = client
         .post(format!("{base}/a2a"))

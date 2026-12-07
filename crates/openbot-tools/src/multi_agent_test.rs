@@ -97,7 +97,7 @@ async fn spawn_agent_calls_host_and_returns_ids() {
                 .with_host(host.clone())
                 .with_depth(0)
                 .with_max_spawn_depth(1),
-            json!({ "message": "do work", "fork_turns": "none" }),
+            json!({ "task_name": "worker", "message": "do work", "fork_turns": "none" }),
         )
         .await
         .expect("spawn");

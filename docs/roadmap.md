@@ -4,7 +4,7 @@
 
 ## 0. 当前状态（2026-12-07）
 
-M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 已落地：
+M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 已落地：
 
 - `openbot-core`：类型化 id、AgentSpec/SessionSpec、durable 事件、Turn 状态机、TurnOutcome、审批策略。
 - `openbot-model` + `openbot-model-grok`：协议层（此前已完成）。
@@ -37,7 +37,7 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 已落地：
 
 - `cargo fmt --all --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过。
-- `cargo test --workspace`：517 passed（含 server/进程端到端、a2a、gateway、actors 子代理/用户输入、
+- `cargo test --workspace`：529 passed（含 server/进程端到端、a2a、gateway、actors 子代理/用户输入、
   seatbelt 写入边界、apply_patch 顺序/覆盖、工具 golden schema）。
 - 微基准（本机 release）：turn 全迁移 73.1 ns/op；事件 serde 往返 731.9 ns/op。
 - 本机 HTTP 粗测：创建 session p99 1.23ms（60 次）；in-process `Accepted` p99 1.16ms（测试 `enqueue_accepted_p99_stays_within_memory_slo`）。
@@ -285,8 +285,14 @@ M6 已知边界（不阻塞下一阶段）：
 - `exec_command`：codex 参数（`cmd/workdir/tty/yield_time_ms/max_output_tokens/shell/login/
   sandbox_permissions/justification/prefix_rule`）；未结束时返回 `session_id`，`write_stdin`
   增量续接；输出 JSON 含 `wall_time_seconds/output/exit_code/session_id`。
-- 沙箱：`SecurityProfile` 增加 `writable_roots/readable_roots`；macOS seatbelt、Linux bwrap；
-  `read_only` 禁止 apply_patch，`workspace_write` 只写 cwd/roots/临时目录；网络默认 restricted。
+- 沙箱：`SecurityProfile` 增加 `writable_roots/readable_roots/unreadable_globs` 与
+  `max_processes/max_memory_mb/cpu_seconds`；macOS seatbelt、Linux bwrap；
+  `read_only` 禁止 apply_patch，`workspace_write` 只写 cwd/roots/临时目录。
+- 网络：默认断网；`network=true` + allowlist 时启动本机代理，seatbelt 只放行代理端口，
+  代理按域名放行 CONNECT/HTTP，DNS/直连被拒绝；allowlist 为空表示全网络。
+- 资源与进程：`RLIMIT_CPU/AS/NPROC`；`setsid` + 进程组 kill；PTY 用 `posix_openpt` +
+  `TIOCSCTTY`，`tty=true` 是完整 PTY。
+- apply_patch IO 改为 `openat + O_NOFOLLOW` 逐级打开，消除 check-then-write symlink 竞态。
 - 提权：`require_escalated` 与 `request_permissions` 强制审批，`ApprovalPolicy::Never`
   下直接拒绝；批准后本次命令脱离沙箱或合并额外权限。
 - 子代理：`spawn_agent/send_input/wait_agent/close_agent` 创建真实 child session；
@@ -307,11 +313,57 @@ M7 已知边界：
 - adapter 不支持 namespace 原样下发；多代理/用户输入工具使用扁平名（`spawn_agent` 等），
   不暴露 `multi_agent_v1__spawn_agent` 这类拍平后的名字。
 - `update_plan` 不落独立 UI 面板；只校验并交给 host。
-- Linux 沙箱要求系统 `bwrap`，缺失时命令 fail closed。
+- Linux 沙箱要求系统 `bwrap`，缺失时命令 fail closed；域名 allowlist 代理尚未实现，
+  配置了 `network_allow` 的 Linux 命令会 fail closed。
+- `unreadable_globs` 只在 macOS seatbelt 生效；Linux 仍是整盘只读。
+- 网络代理只支持 HTTP CONNECT/absolute-form；不识别代理环境变量的客户端无法出网。
+- Windows 未实现沙箱；沙箱模式 fail closed。
 - `request_permissions` 只有二元审批（全部批准/拒绝），没有 codex 的子集授权 UI；
   批准后是 session 级授权，后续命令不再重复申请。
-- `apply_patch` 已支持 cwd 与 `writable_roots` 内的绝对路径；仍只是路径检查，不是 OS 沙箱。
+- `apply_patch` 已支持 cwd 与 `writable_roots` 内的绝对路径，并用 `O_NOFOLLOW` 消除最终分量竞态；
+  不是 OS 沙箱。
 - 子代理 `fork_turns=all` 以父会话文本上下文前缀近似，不复制 provider 内部 thread items。
+
+## 2.7 M8 清单与边界（依赖替换）
+
+已完成：
+
+- **MCP**：`openbot-mcp` 的 `rpc.rs`/`protocol.rs` 删除；stdio 启动、JSON-RPC、initialize、
+  分页、超时、取消、通知全部交给 `rmcp 3.12.1`。保留 `catalog.rs`（`mcp__server__tool` 命名、
+  64 字节哈希、risk、ContentBlock→ContentPart、输出预算）和 `error.rs` 的降级分类。
+  安全边界保留：`env_clear + 白名单`、stderr drain、子进程随 transport Drop 回收。
+- **A2A**：wire 类型、Agent Card、JSON-RPC、错误码改为 `a2a-lf 0.4.3`（A2A v1）；
+  `-32002/-32003` 不再被占用；TaskState/Role/Part 使用 ProtoJSON 形状；流式使用
+  `StreamResponse` 字段存在性 union。`service/status/stream` 只保留 SessionLog→Task 投影。
+- **apply_patch**：新增 `seek_sequence` 与 `text_file`，逐字移植 codex；匹配支持 rstrip/trim/
+  Unicode 标点归一与 EOF-first，混合行尾按行保留；parser 增加 `context_line_indices`。
+- **小件**：`view_image` 用 `base64` crate；PTY 用 `nix::pty::openpty`；ID 用 UUIDv7；
+  skills frontmatter 用 `serde_yaml`；admin token 用 `subtle` 常量时间比较；
+  exec 输出缓冲改为头+尾+omitted marker；registry 统一消费 `max_output_bytes`。
+- **重试**：`retry_after_or_backoff` 移植 grok；优先 `Retry-After`（clamp 30s），否则指数退避 ±20% 抖动。
+- **工具 schema**：`spawn_agent` 必填 `task_name`（`[a-z0-9_]`），与 codex v2 对齐；
+  `exec_command` 保持 codex schema；`prefix_rule` 只进审批参数，不持久化规则。
+- **seatbelt**：补齐 codex `.sbpl` 中的 sysctl、OpenMP shm、network routetable 规则；
+  `unreadable_globs` 直接移植 codex `seatbelt_regex_for_glob`（brace/字符类/`**/`/子树）；
+  bwrap 补 `--unshare-user`。
+- **进程输出**：`exec_command` 退出后的固定 10ms sleep 换成 reader drain 门闩（最多 100ms），
+  reader 跨 read 边界保留不完整 UTF-8；淘汰按 session 启动时间而不是字符串排序。
+- **二轮扫描顺手修**：view_image 用 `infer` 做 magic sniff 并拒绝扩展名/内容不一致，
+  删除无效的 `detail` 参数；proxy header 用 `httparse`；JS host state 改用 Boa `Context::insert_data`；
+  supervisord 用 `nix::kill`；A2A 区分 PARSE_ERROR/INVALID_REQUEST、10MB body limit、
+  `subtle` 常量时间比较。
+
+边界：
+
+- MCP 行上限采用 rmcp 默认 16 MiB（OpenBot 原为 8 MiB）；仍有界，不再维护自定义 reader。
+- A2A 只实现 v1；v0.3 的 `taskId` 仅作为 GetTask/CancelTask 入参别名。
+- `SendMessage` 仍是立即返回 submitted；`returnImmediately` 的阻塞语义未实现。
+- `exec_command` 暴露 `prefix_rule` 但不持久化；`request_permissions` 仍是二元审批。
+- 未使用 `a2a-server-lf` 的 handler/router；Axum 路由、鉴权、限流保留 OpenBot 实现。
+- view_image 只做 magic sniff 与扩展名一致性校验，不做解码/resize/sanitize（未引入 `image`）。
+- 二次扫描仍剩余：`exec_session` 的 25ms `try_wait` 轮询、三份 JSONL 扫描/截断去重、
+  `SessionActor/BotActor` 未接 kameo `spawn_link`/`on_link_died`、gateway/A2A 的 replay+live 去重、
+  `config.rs` env helper 去重、`patch_parser` 未整体 vendor codex parser。
 
 ## 3. 架构偏差（需在后续阶段收敛）
 
@@ -320,7 +372,7 @@ M7 已知边界：
 | `core` 依赖 `openbot-model` | 事件需要权威 `ModelResponse` | 保持纯数据依赖；不引入 tokio/IO |
 | 无 `openbot-api` crate | DTO 在 core/actors | M2 抽出 service trait 与 DTO |
 | Session 恢复粒度 | 全量 replay + 目录记录 | M4 加 snapshot、投影、schema 版本门禁 |
-| Tool 形态 | `shell`/`apply_patch` 统一 JSON function | 接 freeform 时由 adapter 降级并记录 `Diagnostic::Degraded` |
+| Tool 形态 | `exec_command`/`write_stdin` + freeform `apply_patch`；adapter 不支持 custom tool 时降级为 JSON `{"input"}` | 保持 codex 名称/参数；在 adapter 层显式记录 `Diagnostic::Degraded` |
 | 审批 resolver | oneshot + actor timer | M2 接 UI/A2A 时增加 deadline 展示与审计 |
 | 归档 | 停止 actor + 写 `SessionArchived` | M4 drain/restore 与目录状态对齐 |
 | MCP 连接粒度 | 组合根启动期按默认 Agent 配置连接，进程内共享 | M6 后续加 per-session 隔离与 `McpScope` |
@@ -336,6 +388,7 @@ M7 已知边界：
 | M5 | kameo remote + NodeActor + EventSink（显式 placement 与远端命令/事件代理已完成） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
 | M6 | MCP + skills + boa code mode + 完整 UI（MCP/skills/code mode 接线、UI 最小切片已完成；UI 扩展待做） | 降级/预算终止可测；安全测试通过 |
 | M7 | codex 工具层对齐（已完成）：exec_command/write_stdin、freeform apply_patch、plan/view_image、子代理、权限、seatbelt/bwrap、codex prompt | 工具 schema golden、沙箱写入边界、子代理真实 session + 深度门禁 |
+| M8 | 依赖替换（已完成）：MCP→rmcp 3.12、A2A→a2a-lf 1.0、apply_patch 算法抄 codex、pty/uuid/serde_yaml/base64/subtle/head-tail 替换、grok retry 退避 | 全量 fmt/clippy/test 通过；A2A v1 wire golden、apply_patch 宽容匹配/混合行尾、重试 Retry-After |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 

@@ -38,14 +38,21 @@ openbot-actors = { path = "crates/openbot-actors" }
 openbot-gateway = { path = "crates/openbot-gateway" }
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.23"
 futures-util = "0.3"
+httparse = "1"
 indexmap = "2"
+infer = "0.22"
 kameo = { version = "0.22", features = ["remote"] }
+regex-lite = "0.1"
 libc = "0.2"
+nix = { version = "0.30", features = ["term", "signal", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
+subtle = "2"
 thiserror = "2"
+uuid = { version = "1", features = ["v7"] }
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",

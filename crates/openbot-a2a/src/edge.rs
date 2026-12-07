@@ -107,18 +107,10 @@ pub(crate) fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
-/// 常量时间比较；长度差异仍会提前返回，token 长度不是秘密。
+/// 常量时间比较；与 gateway 的 admin token 使用同一实现。
 pub(crate) fn token_matches(expected: &str, provided: &str) -> bool {
-    let expected = expected.as_bytes();
-    let provided = provided.as_bytes();
-    if expected.len() != provided.len() {
-        return false;
-    }
-    expected
-        .iter()
-        .zip(provided)
-        .fold(0_u8, |diff, (left, right)| diff | (left ^ right))
-        == 0
+    use subtle::ConstantTimeEq;
+    bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 #[cfg(test)]

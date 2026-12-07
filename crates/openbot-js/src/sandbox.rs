@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use boa_engine::error::{EngineError, RuntimeLimitError};
@@ -81,7 +80,7 @@ impl CodeMode {
             message: error.to_string(),
         })?;
 
-        let host = Rc::new(HostState {
+        context.insert_data(HostState {
             bridge,
             config: self.config,
             cwd: cwd.to_owned(),
@@ -90,14 +89,21 @@ impl CodeMode {
             output: RefCell::new(String::new()),
             output_truncated: Cell::new(false),
         });
-        let _scope = HostScope::install(host.clone());
 
         let evaluated = context.eval(Source::from_bytes(source));
-        let tool_calls = host.tool_calls.get();
-        let output = host.output.borrow().clone();
-        let output_truncated = host.output_truncated.get();
+        let (tool_calls, output, output_truncated, budget_exceeded) = {
+            let host = context
+                .get_data::<HostState>()
+                .expect("code mode host is installed");
+            (
+                host.tool_calls.get(),
+                host.output.borrow().clone(),
+                host.output_truncated.get(),
+                host.tool_budget_exceeded.get(),
+            )
+        };
 
-        if host.tool_budget_exceeded.get() {
+        if budget_exceeded {
             return Err(CodeModeError::ToolBudgetExceeded {
                 limit: self.config.max_tool_calls,
             });
@@ -158,30 +164,6 @@ struct HostState {
     output_truncated: Cell<bool>,
 }
 
-thread_local! {
-    static HOST: RefCell<Option<Rc<HostState>>> = const { RefCell::new(None) };
-}
-
-/// 保存/恢复上一个 host，支持桥内部再入而不串状态。
-struct HostScope {
-    previous: Option<Rc<HostState>>,
-}
-
-impl HostScope {
-    fn install(host: Rc<HostState>) -> Self {
-        let previous = HOST.with(|slot| slot.borrow_mut().replace(host));
-        Self { previous }
-    }
-}
-
-impl Drop for HostScope {
-    fn drop(&mut self) {
-        HOST.with(|slot| {
-            *slot.borrow_mut() = self.previous.take();
-        });
-    }
-}
-
 fn install_globals(context: &mut Context) -> JsResult<()> {
     let tools = {
         let mut initializer = ObjectInitializer::new(context);
@@ -219,7 +201,6 @@ fn install_globals(context: &mut Context) -> JsResult<()> {
 }
 
 fn call_tool_native(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let host = current_host()?;
     let name = args
         .first()
         .and_then(JsValue::as_string)
@@ -241,32 +222,39 @@ fn call_tool_native(_this: &JsValue, args: &[JsValue], context: &mut Context) ->
             .into());
     }
 
-    let calls = host.tool_calls.get().saturating_add(1);
-    host.tool_calls.set(calls);
-    if calls > host.config.max_tool_calls {
-        host.tool_budget_exceeded.set(true);
+    let (calls, max_calls, bridge, cwd, max_result_bytes) = {
+        let host = current_host(context)?;
+        let calls = host.tool_calls.get().saturating_add(1);
+        host.tool_calls.set(calls);
+        (
+            calls,
+            host.config.max_tool_calls,
+            host.bridge.clone(),
+            host.cwd.clone(),
+            host.config.max_tool_result_bytes,
+        )
+    };
+    if calls > max_calls {
+        if let Some(host) = context.get_data::<HostState>() {
+            host.tool_budget_exceeded.set(true);
+        }
         return Err(JsNativeError::error()
-            .with_message(format!(
-                "tool call budget exhausted (limit {})",
-                host.config.max_tool_calls
-            ))
+            .with_message(format!("tool call budget exhausted (limit {max_calls})"))
             .into());
     }
 
-    let result = host
-        .bridge
-        .call_tool(&name, arguments, &host.cwd)
+    let result = bridge
+        .call_tool(&name, arguments, &cwd)
         .map_err(|message| {
             JsNativeError::error().with_message(format!("tool `{name}` failed: {message}"))
         })?;
     let serialized = serde_json::to_vec(&result).map_err(|error| {
         JsNativeError::error().with_message(format!("tool `{name}` result is not JSON: {error}"))
     })?;
-    if serialized.len() > host.config.max_tool_result_bytes {
+    if serialized.len() > max_result_bytes {
         return Err(JsNativeError::error()
             .with_message(format!(
-                "tool `{name}` result exceeds {} bytes",
-                host.config.max_tool_result_bytes
+                "tool `{name}` result exceeds {max_result_bytes} bytes"
             ))
             .into());
     }
@@ -274,7 +262,6 @@ fn call_tool_native(_this: &JsValue, args: &[JsValue], context: &mut Context) ->
 }
 
 fn print_native(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let host = current_host()?;
     let mut text = String::new();
     for (index, argument) in args.iter().enumerate() {
         if index > 0 {
@@ -284,12 +271,13 @@ fn print_native(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     }
     text.push('\n');
 
+    let host = current_host(context)?;
     let mut output = host.output.borrow_mut();
     let limit = host.config.max_output_bytes;
     if output.len() + text.len() > limit {
         let remaining = limit.saturating_sub(output.len());
         if remaining > 0 {
-            output.push_str(&truncate_utf8(&text, remaining));
+            output.push_str(&openbot_tools::tool::truncate_utf8(&text, remaining).0);
         }
         host.output_truncated.set(true);
     } else {
@@ -298,8 +286,8 @@ fn print_native(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     Ok(JsValue::undefined())
 }
 
-fn current_host() -> JsResult<Rc<HostState>> {
-    HOST.with(|slot| slot.borrow().clone()).ok_or_else(|| {
+fn current_host(context: &Context) -> JsResult<&HostState> {
+    context.get_data::<HostState>().ok_or_else(|| {
         JsNativeError::error()
             .with_message("code mode host is not installed")
             .into()
@@ -323,17 +311,6 @@ fn classify_js_error(error: JsError) -> CodeModeError {
     budget.unwrap_or_else(|| CodeModeError::Js {
         message: error.to_string(),
     })
-}
-
-fn truncate_utf8(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 #[cfg(test)]

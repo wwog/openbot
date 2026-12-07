@@ -75,7 +75,12 @@ OPENBOT_API_KEY_ENV=DEEPSEEK_API_KEY
 OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,update_plan,view_image,spawn_agent,send_input,wait_agent,close_agent,request_user_input,request_permissions
 OPENBOT_SANDBOX=workspace_write           # read_only | workspace_write | danger_full_access
 OPENBOT_NETWORK=0                         # 1 时沙箱内允许网络；默认 restricted
+OPENBOT_NETWORK_ALLOW=                    # 非空时只允许这些域名，经本机代理转发
 OPENBOT_WRITABLE_ROOTS=                   # 逗号分隔；workspace 之外的额外可写目录
+OPENBOT_UNREADABLE_GLOBS=                 # 如 **/.env,**/secrets/**；macOS seatbelt 生效
+OPENBOT_MAX_PROCESSES=0                   # RLIMIT_NPROC；0 不限
+OPENBOT_MAX_MEMORY_MB=0                   # RLIMIT_AS；0 不限
+OPENBOT_CPU_SECONDS=0                     # RLIMIT_CPU；0 不限
 OPENBOT_MAX_SPAWN_DEPTH=1                 # 子代理最大嵌套深度；根会话 depth=0
 OPENBOT_MCP_SERVERS=                      # JSON 数组，见下
 OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
@@ -114,6 +119,10 @@ OPENBOT_REMOTE_LEASE_MS=15000
 bubblewrap；`workspace_write` 只允许写 cwd、`OPENBOT_WRITABLE_ROOTS` 和临时目录，
 网络默认关闭。`danger_full_access` 必须在配置中显式选择，`exec_command` 的
 `sandbox_permissions=require_escalated` 也会先经过审批。
+
+网络授权：`OPENBOT_NETWORK=1` 且 `OPENBOT_NETWORK_ALLOW` 非空时，子进程环境被注入
+`HTTP(S)_PROXY`，seatbelt 只放行到本机代理端口；代理按 allowlist 放行 CONNECT/HTTP，
+DNS 和直连被拒绝。allowlist 为空表示全网络。Linux 的 allowlist 代理尚未实现，会 fail closed。
 
 MCP server 配置示例（`OPENBOT_MCP_SERVERS` 是 JSON 数组，工具名进入 `OPENBOT_TOOLS`）：
 

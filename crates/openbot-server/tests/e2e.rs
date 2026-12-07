@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use openbot_a2a::{AgentCard, MemoryTaskStore};
+use openbot_a2a::MemoryTaskStore;
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_actors::bot::{BotActorConfig, BotBus};
 use openbot_actors::bus::EventBus;
@@ -113,7 +113,7 @@ async fn start(
         A2aConfig {
             edge: openbot_a2a::A2aEdgeConfig::default(),
             tasks: Arc::new(MemoryTaskStore::new()),
-            card: AgentCard::new(
+            card: openbot_a2a::agent_card(
                 "OpenBot",
                 "OpenBot coding agent",
                 "http://127.0.0.1/a2a",
@@ -566,7 +566,7 @@ async fn a2a_http_card_send_get_and_idempotency() {
         .await
         .expect("card json");
     assert_eq!(card["name"], "OpenBot");
-    assert_eq!(card["protocolVersion"], "1.0");
+    assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
 
     let send = json!({
         "jsonrpc": "2.0",
@@ -574,8 +574,8 @@ async fn a2a_http_card_send_get_and_idempotency() {
         "method": "SendMessage",
         "params": {
             "message": {
-                "role": "user",
-                "parts": [{"kind": "text", "text": "hello a2a server"}],
+                "role": "ROLE_USER",
+                "parts": [{"text": "hello a2a server"}],
                 "messageId": "msg_a2a_server"
             }
         }
@@ -589,7 +589,10 @@ async fn a2a_http_card_send_get_and_idempotency() {
         .json()
         .await
         .expect("send json");
-    let task_id = first["result"]["id"].as_str().expect("task id").to_owned();
+    let task_id = first["result"]["task"]["id"]
+        .as_str()
+        .expect("task id")
+        .to_owned();
     let second: Value = client
         .post(url(&server, "/a2a"))
         .json(&send)
@@ -599,7 +602,7 @@ async fn a2a_http_card_send_get_and_idempotency() {
         .json()
         .await
         .expect("send json");
-    assert_eq!(second["result"]["id"], task_id);
+    assert_eq!(second["result"]["task"]["id"], task_id);
 
     let mut completed = None;
     for _ in 0..500 {
@@ -618,7 +621,7 @@ async fn a2a_http_card_send_get_and_idempotency() {
             .json()
             .await
             .expect("get json");
-        if response["result"]["status"]["state"] == "completed" {
+        if response["result"]["status"]["state"] == "TASK_STATE_COMPLETED" {
             completed = Some(response);
             break;
         }
@@ -653,8 +656,8 @@ async fn a2a_streaming_over_http_and_last_event_id_reconnect() {
             "method": "SendStreamingMessage",
             "params": {
                 "message": {
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "stream it"}],
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "stream it"}],
                     "messageId": "msg_a2a_stream"
                 }
             }
@@ -669,7 +672,7 @@ async fn a2a_streaming_over_http_and_last_event_id_reconnect() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
     assert!(content_type.contains("text/event-stream"), "{content_type}");
-    let raw = read_sse_until(response, "\"state\":\"completed\"").await;
+    let raw = read_sse_until(response, "\"state\":\"TASK_STATE_COMPLETED\"").await;
     assert!(raw.contains("\"artifacts\""), "{raw}");
     let task_id = find_between(&raw, "\"taskId\":\"", "\"").expect("task id");
     let last_id = raw
@@ -690,7 +693,7 @@ async fn a2a_streaming_over_http_and_last_event_id_reconnect() {
         .send()
         .await
         .expect("resume");
-    let resumed = read_sse_until(response, "\"state\":\"completed\"").await;
+    let resumed = read_sse_until(response, "\"state\":\"TASK_STATE_COMPLETED\"").await;
     assert!(resumed.contains("a2a streamed answer"), "{resumed}");
 }
 

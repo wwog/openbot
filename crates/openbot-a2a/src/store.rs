@@ -5,15 +5,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use a2a::types::TaskState;
 use async_trait::async_trait;
 use openbot_core::{ClientMsgId, SessionId, TurnId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::task::TaskState;
-
 /// 任务映射记录；taskId 是 TurnId。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskRecord {
     pub task_id: TurnId,
     pub context_id: SessionId,

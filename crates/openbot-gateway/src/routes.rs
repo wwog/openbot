@@ -25,6 +25,7 @@ use openbot_core::{
 use openbot_model::ContentPart;
 use openbot_store::ConversationMessage;
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 
 use crate::error::ApiError;
 use crate::sse;
@@ -262,15 +263,12 @@ async fn send_message(
         .filter(|id| !id.trim().is_empty())
         .map(ClientMsgId::from_string)
         .unwrap_or_else(ClientMsgId::generate);
-    let mut turn = EnqueueTurn {
+    let turn = EnqueueTurn {
         input: vec![ContentPart::Text(text.to_owned())],
         client_msg_id,
         trace_id: TraceId::generate(),
         mode: request.mode,
     };
-    if turn.mode == EnqueueMode::Interrupt {
-        turn.mode = EnqueueMode::Interrupt;
-    }
     let accepted = actor.enqueue(turn).await.map_err(map_enqueue_handle)?;
     Ok((StatusCode::ACCEPTED, Json(accepted)))
 }
@@ -498,7 +496,7 @@ fn authorize_admin(state: &GatewayState, headers: &HeaderMap) -> Result<(), ApiE
         .get("authorization")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if supplied == expected {
+    if bool::from(supplied.as_bytes().ct_eq(expected.as_bytes())) {
         Ok(())
     } else {
         Err(ApiError::new(

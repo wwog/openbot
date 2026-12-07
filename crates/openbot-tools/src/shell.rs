@@ -2,7 +2,6 @@
 //! 风险分级只用于审批提示，不是安全边界；真正隔离靠 sandbox/runtime。
 //! 进程设置 kill_on_drop，registry 超时/取消时不会留下孤儿进程。
 
-use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -11,6 +10,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::exec_policy::classify;
+use crate::security::resolve_workdir;
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput, combine_output};
 
 /// shell 工具；默认 30s、64KB 输出上限。
@@ -150,27 +151,6 @@ impl Tool for ShellTool {
     }
 }
 
-/// 只允许 cwd 内的相对路径；absolute 和 `..` 直接拒绝。
-fn resolve_workdir(cwd: &Path, workdir: Option<&str>) -> Result<PathBuf, ToolError> {
-    let Some(workdir) = workdir else {
-        return Ok(cwd.to_path_buf());
-    };
-    let path = Path::new(workdir);
-    if path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(ToolError::InvalidArgs(
-            "workdir must be a relative path inside the workspace".into(),
-        ));
-    }
-    Ok(cwd.join(path))
-}
-
 async fn read_limited<R: AsyncRead + Unpin>(
     mut reader: R,
     limit: usize,
@@ -192,65 +172,6 @@ async fn read_limited<R: AsyncRead + Unpin>(
         output.extend_from_slice(&buffer[..read]);
     }
     Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
-}
-
-const READ_ONLY_COMMANDS: &[&str] = &[
-    "ls", "pwd", "cat", "head", "tail", "wc", "rg", "grep", "find", "which", "echo", "printf",
-    "du", "df", "stat", "file", "sed",
-];
-
-const HIGH_RISK_MARKERS: &[&str] = &[
-    "rm ",
-    "rmdir",
-    "mv ",
-    "dd ",
-    "mkfs",
-    "sudo",
-    "chmod",
-    "chown",
-    "kill",
-    "pkill",
-    "git push",
-    "git reset",
-    "git checkout",
-    "git clean",
-    "npm install",
-    "pnpm install",
-    "yarn add",
-    "cargo install",
-    "curl",
-    "wget",
-    "tee ",
-    ">",
-    ">>",
-];
-
-fn classify(command: &str) -> RiskLevel {
-    let lower = command.to_ascii_lowercase();
-    if lower.trim().is_empty() {
-        return RiskLevel::High;
-    }
-    if HIGH_RISK_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
-    {
-        return RiskLevel::High;
-    }
-    // 管道/串行命令只看每段的首个词；任何非只读段都升到 Medium。
-    let all_read_only = lower
-        .split(['|', ';', '&'])
-        .filter(|segment| !segment.trim().is_empty())
-        .all(|segment| {
-            segment
-                .split_whitespace()
-                .next()
-                .is_some_and(|word| READ_ONLY_COMMANDS.contains(&word))
-        });
-    if all_read_only {
-        RiskLevel::Low
-    } else {
-        RiskLevel::Medium
-    }
 }
 
 #[cfg(test)]

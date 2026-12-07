@@ -5,10 +5,9 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::protocol::McpContent;
 use crate::test_support::{
-    FakeHandle, empty_object_schema, error_response, fake_transport, initialize_result,
-    result_response, tool, tools_capability,
+    FakeHandle, FakeTransport, empty_object_schema, error_response, fake_transport,
+    initialize_result, notification, result_response, tool, tools_capability,
 };
 
 fn spawn_scripted_server(
@@ -26,22 +25,14 @@ fn spawn_scripted_server(
 
 async fn connect_with(
     respond: impl FnMut(&Value) -> Option<Value> + Send + 'static,
-) -> (
-    McpClient,
-    Arc<crate::test_support::FakeTransport>,
-    JoinHandle<()>,
-) {
+) -> (McpClient, FakeTransport, JoinHandle<()>) {
     connect_with_config(McpClientConfig::default(), respond).await
 }
 
 async fn connect_with_config(
     config: McpClientConfig,
     respond: impl FnMut(&Value) -> Option<Value> + Send + 'static,
-) -> (
-    McpClient,
-    Arc<crate::test_support::FakeTransport>,
-    JoinHandle<()>,
-) {
+) -> (McpClient, FakeTransport, JoinHandle<()>) {
     let (transport, handle) = fake_transport();
     let server = spawn_scripted_server(handle, respond);
     let client = McpClient::connect(transport.clone(), config)
@@ -58,7 +49,7 @@ fn default_respond(message: &Value) -> Option<Value> {
     match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
         )),
         "tools/list" => Some(result_response(
             message,
@@ -95,7 +86,7 @@ async fn handshake_and_list_tools_follow_mcp_wire_contract() {
         client.server().instructions.as_deref(),
         Some("fake instructions")
     );
-    assert!(client.server().supports_tools());
+    assert!(client.server().capabilities.tools.is_some());
 
     let tools = client.list_tools().await.unwrap();
     assert_eq!(tools.len(), 1);
@@ -108,7 +99,7 @@ async fn handshake_and_list_tools_follow_mcp_wire_contract() {
         .expect("initialize request must be sent");
     assert_eq!(
         initialize["params"]["protocolVersion"],
-        MCP_PROTOCOL_VERSION
+        MCP_PROTOCOL_VERSION.to_string()
     );
     assert_eq!(initialize["params"]["clientInfo"]["name"], "openbot");
     assert_eq!(initialize["params"]["capabilities"], json!({}));
@@ -119,7 +110,6 @@ async fn handshake_and_list_tools_follow_mcp_wire_contract() {
         "client must acknowledge initialization"
     );
 
-    client.shutdown().await.unwrap();
     server.abort();
 }
 
@@ -128,7 +118,7 @@ async fn list_tools_paginates_until_cursor_is_exhausted() {
     let (client, transport, server) = connect_with(|message| match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
         )),
         "tools/list" => {
             let cursor = message["params"].get("cursor").and_then(Value::as_str);
@@ -136,13 +126,13 @@ async fn list_tools_paginates_until_cursor_is_exhausted() {
                 None => Some(result_response(
                     message,
                     json!({
-                        "tools": [tool("a", "A", empty_object_schema())],
+                        "tools": [tool("first", "first tool", empty_object_schema())],
                         "nextCursor": "page-2"
                     }),
                 )),
                 Some("page-2") => Some(result_response(
                     message,
-                    json!({ "tools": [tool("b", "B", empty_object_schema())] }),
+                    json!({ "tools": [tool("second", "second tool", empty_object_schema())] }),
                 )),
                 Some(other) => panic!("unexpected cursor {other}"),
             }
@@ -152,44 +142,43 @@ async fn list_tools_paginates_until_cursor_is_exhausted() {
     .await;
 
     let tools = client.list_tools().await.unwrap();
-    let names: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(names, ["a", "b"]);
-
-    let list_requests: Vec<_> = transport
+    assert_eq!(
+        tools
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
+    let pages = transport
         .sent()
-        .into_iter()
+        .iter()
         .filter(|message| method(message) == "tools/list")
-        .collect();
-    assert_eq!(list_requests.len(), 2);
-    assert_eq!(list_requests[0]["params"], json!({}));
-    assert_eq!(list_requests[1]["params"], json!({ "cursor": "page-2" }));
-
-    client.shutdown().await.unwrap();
+        .count();
+    assert_eq!(pages, 2);
     server.abort();
 }
 
 #[tokio::test]
-async fn repeated_cursor_fails_with_protocol_error_instead_of_looping() {
+async fn never_ending_cursor_is_bounded_by_max_pages() {
     let (client, _transport, server) = connect_with(|message| match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
         )),
         "tools/list" => Some(result_response(
             message,
-            json!({ "tools": [], "nextCursor": "loop" }),
+            json!({
+                "tools": [tool("echo", "Echo text", empty_object_schema())],
+                "nextCursor": "same"
+            }),
         )),
         _ => None,
     })
     .await;
 
     let error = client.list_tools().await.unwrap_err();
-    assert!(
-        matches!(&error, McpError::Protocol { message } if message.contains("repeated cursor")),
-        "unexpected error: {error:?}"
-    );
-
-    client.shutdown().await.unwrap();
+    assert!(matches!(error, McpError::Protocol { .. }), "{error:?}");
+    assert!(error.to_string().contains("pages"), "{error}");
     server.abort();
 }
 
@@ -198,59 +187,39 @@ async fn unsupported_tools_capability_is_a_structured_error() {
     let (client, _transport, server) = connect_with(|message| match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, json!({})),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), json!({})),
         )),
         _ => None,
     })
     .await;
 
-    let list_error = client.list_tools().await.unwrap_err();
-    assert_eq!(
-        list_error,
-        McpError::UnsupportedCapability {
-            capability: "tools".to_owned()
-        }
-    );
-
-    let call_error = client
-        .call_tool("echo", json!({}))
-        .await
-        .expect_err("calling a tool without tools capability must fail");
-    assert_eq!(
-        call_error,
-        McpError::UnsupportedCapability {
-            capability: "tools".to_owned()
-        }
-    );
-
-    client.shutdown().await.unwrap();
+    let error = client.list_tools().await.unwrap_err();
+    assert!(matches!(
+        error,
+        McpError::UnsupportedCapability { ref capability } if capability == "tools"
+    ));
     server.abort();
 }
 
 #[tokio::test]
 async fn unsupported_protocol_version_is_rejected_during_handshake() {
     let (transport, handle) = fake_transport();
-    let server = spawn_scripted_server(handle, |message| {
-        if method(message) != "initialize" {
-            return None;
-        }
-        Some(result_response(
+    let server = spawn_scripted_server(handle, |message| match method(message) {
+        "initialize" => Some(result_response(
             message,
             initialize_result("1999-01-01", tools_capability()),
-        ))
+        )),
+        _ => None,
     });
 
-    let error = McpClient::connect(transport, McpClientConfig::default())
-        .await
-        .err()
-        .expect("unknown protocol version must fail");
-    assert_eq!(
+    let error = match McpClient::connect(transport, McpClientConfig::default()).await {
+        Ok(_) => panic!("unknown protocol version must be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(
         error,
-        McpError::UnsupportedProtocolVersion {
-            version: "1999-01-01".to_owned()
-        }
-    );
-
+        McpError::UnsupportedProtocolVersion { ref version } if version == "1999-01-01"
+    ));
     server.abort();
 }
 
@@ -259,63 +228,50 @@ async fn server_error_preserves_code_message_and_data() {
     let (client, _transport, server) = connect_with(|message| match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
         )),
         "tools/call" => Some(error_response(
             message,
-            -32602,
-            "bad arguments",
-            Some(json!({ "field": "path" })),
+            -32001,
+            "tool exploded",
+            Some(json!({ "retry": false })),
         )),
         _ => None,
     })
     .await;
 
     let error = client.call_tool("echo", json!({})).await.unwrap_err();
-    assert_eq!(
-        error,
+    match error {
         McpError::Server {
-            code: -32602,
-            message: "bad arguments".to_owned(),
-            data: Some(json!({ "field": "path" })),
+            code,
+            message,
+            data,
+        } => {
+            assert_eq!(code, -32001);
+            assert_eq!(message, "tool exploded");
+            assert_eq!(data, Some(json!({ "retry": false })));
         }
-    );
-
-    client.shutdown().await.unwrap();
+        other => panic!("expected server error, got {other:?}"),
+    }
     server.abort();
 }
 
 #[tokio::test]
 async fn concurrent_calls_are_matched_by_request_id_not_arrival_order() {
-    let (transport, mut handle) = fake_transport();
-    let server = tokio::spawn(async move {
-        let initialize = handle.outgoing.recv().await.unwrap();
-        let _ = handle.incoming.send(result_response(
-            &initialize,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
-        ));
-
-        let mut calls = Vec::new();
-        while calls.len() < 2 {
-            let message = handle.outgoing.recv().await.unwrap();
-            if method(&message) == "tools/call" {
-                calls.push(message);
-            }
+    let (client, _transport, server) = connect_with(|message| match method(message) {
+        "initialize" => Some(result_response(
+            message,
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
+        )),
+        "tools/call" => {
+            let name = message["params"]["name"].as_str().unwrap_or_default();
+            Some(result_response(message, text_result(name)))
         }
-        // 故意反序响应：请求关联必须按 id，而不是 FIFO。
-        for call in calls.iter().rev() {
-            let name = call["params"]["name"].as_str().unwrap().to_owned();
-            let _ = handle
-                .incoming
-                .send(result_response(call, text_result(&name)));
-        }
-    });
+        _ => None,
+    })
+    .await;
+    let client = Arc::new(client);
 
-    let client = Arc::new(
-        McpClient::connect(transport, McpClientConfig::default())
-            .await
-            .unwrap(),
-    );
     let first = {
         let client = client.clone();
         tokio::spawn(async move { client.call_tool("first", json!({})).await })
@@ -324,144 +280,101 @@ async fn concurrent_calls_are_matched_by_request_id_not_arrival_order() {
         let client = client.clone();
         tokio::spawn(async move { client.call_tool("second", json!({})).await })
     };
-
     let first = first.await.unwrap().unwrap();
     let second = second.await.unwrap().unwrap();
-    assert_eq!(first.content, vec![McpContent::Text("first".to_owned())]);
-    assert_eq!(second.content, vec![McpContent::Text("second".to_owned())]);
-
-    client.shutdown().await.unwrap();
+    assert_eq!(
+        first.content[0].as_text().map(|text| text.text.as_str()),
+        Some("first")
+    );
+    assert_eq!(
+        second.content[0].as_text().map(|text| text.text.as_str()),
+        Some("second")
+    );
     server.abort();
 }
 
 #[tokio::test]
 async fn timeout_cleans_pending_request_and_notifies_server() {
-    let mut calls = 0;
     let (client, transport, server) = connect_with_config(
         McpClientConfig {
-            request_timeout: Duration::from_millis(100),
+            request_timeout: Duration::from_millis(80),
             ..McpClientConfig::default()
         },
-        move |message| match method(message) {
+        |message| match method(message) {
             "initialize" => Some(result_response(
                 message,
-                initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+                initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
             )),
-            "tools/call" => {
-                calls += 1;
-                if calls == 1 {
-                    None
-                } else {
-                    Some(result_response(message, text_result("after timeout")))
-                }
-            }
+            "tools/call" => None,
             _ => None,
         },
     )
     .await;
 
-    let error = client.call_tool("echo", json!({})).await.unwrap_err();
-    assert!(
-        matches!(&error, McpError::Timeout { method } if method == "tools/call"),
-        "unexpected error: {error:?}"
-    );
-
-    // pending 已被清理：第二次调用仍能成功，而不是拿到第一条的迟到响应。
-    let second = client.call_tool("echo", json!({})).await.unwrap();
-    assert_eq!(
-        second.content,
-        vec![McpContent::Text("after timeout".to_owned())]
-    );
-
-    let sent = transport.sent();
-    let call_ids: Vec<_> = sent
-        .iter()
-        .filter(|message| method(message) == "tools/call")
-        .map(|message| message["id"].clone())
-        .collect();
-    assert_eq!(call_ids.len(), 2);
-    let cancelled = sent
-        .iter()
-        .find(|message| method(message) == "notifications/cancelled")
-        .expect("timeout must send notifications/cancelled");
-    assert_eq!(cancelled["params"]["requestId"], call_ids[0]);
-    assert_eq!(cancelled["params"]["reason"], "timeout");
-
-    client.shutdown().await.unwrap();
+    let error = client.call_tool("slow", json!({})).await.unwrap_err();
+    assert!(matches!(error, McpError::Timeout { .. }), "{error:?}");
+    wait_until(|| {
+        transport
+            .sent()
+            .iter()
+            .any(|message| method(message) == "notifications/cancelled")
+    })
+    .await;
     server.abort();
 }
 
 #[tokio::test]
 async fn transport_eof_fails_in_flight_request_with_transport_closed() {
-    let (transport, mut handle) = fake_transport();
-    let server = tokio::spawn(async move {
-        let initialize = handle.outgoing.recv().await.unwrap();
-        let _ = handle.incoming.send(result_response(
-            &initialize,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
-        ));
-        let call = handle.outgoing.recv().await.unwrap();
-        assert_eq!(method(&call), "tools/call");
-        // 不响应直接退出，模拟 server 崩溃。
-    });
-
-    let client = McpClient::connect(transport, McpClientConfig::default())
-        .await
-        .unwrap();
-    let error = client.call_tool("echo", json!({})).await.unwrap_err();
-    assert_eq!(error, McpError::TransportClosed);
-    assert!(client.is_closed());
-
+    let (client, _transport, server) = connect_with(|message| match method(message) {
+        "initialize" => Some(result_response(
+            message,
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
+        )),
+        _ => None,
+    })
+    .await;
     server.abort();
+
+    let error = client.call_tool("echo", json!({})).await.unwrap_err();
+    assert!(matches!(error, McpError::TransportClosed), "{error:?}");
+    // 服务循环在请求失败后异步观察到 transport 关闭；允许一个调度窗口。
+    wait_until(|| client.is_closed()).await;
 }
 
 #[tokio::test]
-async fn server_initiated_request_is_rejected_and_published_as_notification() {
+async fn server_initiated_custom_request_is_rejected_with_method_not_found() {
     let (transport, mut handle) = fake_transport();
+    let incoming = handle.incoming.clone();
+    let server_incoming = incoming.clone();
     let server = tokio::spawn(async move {
         while let Some(message) = handle.outgoing.recv().await {
-            match method(&message) {
-                "initialize" => {
-                    let _ = handle.incoming.send(result_response(
-                        &message,
-                        initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
-                    ));
-                }
-                "tools/list" => {
-                    let _ = handle.incoming.send(json!({
-                        "jsonrpc": "2.0",
-                        "id": 999,
-                        "method": "sampling/createMessage",
-                        "params": { "messages": [] }
-                    }));
-                    let _ = handle
-                        .incoming
-                        .send(result_response(&message, json!({ "tools": [] })));
-                }
-                _ => {}
+            if method(&message) == "initialize" {
+                let reply = result_response(
+                    &message,
+                    initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
+                );
+                let _ = server_incoming.send(reply);
             }
         }
     });
-
     let client = McpClient::connect(transport.clone(), McpClientConfig::default())
         .await
-        .unwrap();
-    let mut notifications = client.subscribe();
-    client.list_tools().await.unwrap();
+        .expect("handshake");
 
-    let notification = tokio::time::timeout(Duration::from_secs(1), notifications.recv())
-        .await
-        .expect("notification should arrive")
+    incoming
+        .send(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "custom/unsupported",
+            "params": {}
+        }))
         .unwrap();
-    assert_eq!(notification.method, "sampling/createMessage");
-
     wait_until(|| {
         transport.sent().iter().any(|message| {
-            message.get("id") == Some(&json!(999)) && message["error"]["code"] == json!(-32601)
+            message.get("id") == Some(&json!(99)) && message["error"]["code"] == json!(-32601)
         })
     })
     .await;
-
     client.shutdown().await.unwrap();
     server.abort();
 }
@@ -471,40 +384,36 @@ async fn dropped_request_is_removed_and_signals_cancellation() {
     let (client, transport, server) = connect_with(|message| match method(message) {
         "initialize" => Some(result_response(
             message,
-            initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
         )),
-        // 模拟挂住的工具：永不响应。
         "tools/call" => None,
         _ => None,
     })
     .await;
+    let cancel = CancellationToken::new();
+    let mut call = Box::pin(client.call_tool_with_cancel("slow", json!({}), Some(&cancel)));
 
-    let mut call = Box::pin(client.call_tool("slow", json!({})));
     tokio::select! {
-        result = &mut call => panic!("call unexpectedly completed: {result:?}"),
-        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        result = &mut call => panic!("call should still be pending: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(30)) => {}
     }
-    assert_eq!(client.rpc.pending_count(), 1);
-
-    // registry 取消工具时会 abort future；pending 必须立即清理。
-    drop(call);
-    assert_eq!(client.rpc.pending_count(), 0);
-
+    cancel.cancel();
+    let error = call.await.unwrap_err();
+    assert!(matches!(error, McpError::Cancelled { .. }), "{error:?}");
     wait_until(|| {
-        transport.sent().iter().any(|message| {
-            method(message) == "notifications/cancelled" && message["params"]["reason"] == "dropped"
-        })
+        transport
+            .sent()
+            .iter()
+            .any(|message| method(message) == "notifications/cancelled")
     })
     .await;
-
-    client.shutdown().await.unwrap();
     server.abort();
 }
 
 #[tokio::test]
 async fn zero_request_timeout_is_rejected() {
     let (transport, _handle) = fake_transport();
-    let error = McpClient::connect(
+    let error = match McpClient::connect(
         transport,
         McpClientConfig {
             request_timeout: Duration::ZERO,
@@ -512,27 +421,48 @@ async fn zero_request_timeout_is_rejected() {
         },
     )
     .await
-    .err()
-    .expect("zero timeout must be rejected");
-
+    {
+        Ok(_) => panic!("zero timeout must be rejected"),
+        Err(error) => error,
+    };
     assert!(matches!(error, McpError::InvalidArguments { .. }));
 }
 
 #[tokio::test]
 async fn tool_arguments_must_be_an_object() {
     let (client, _transport, server) = connect_with(default_respond).await;
-
     let error = client
         .call_tool("echo", json!("not an object"))
         .await
         .unwrap_err();
-    assert_eq!(
-        error,
-        McpError::InvalidArguments {
-            message: "tool arguments must be a JSON object".to_owned()
-        }
-    );
+    assert!(matches!(error, McpError::InvalidArguments { .. }));
+    server.abort();
+}
 
+#[tokio::test]
+async fn notifications_are_forwarded_to_subscribers() {
+    let (transport, handle) = fake_transport();
+    let incoming = handle.incoming.clone();
+    let server = spawn_scripted_server(handle, |message| match method(message) {
+        "initialize" => Some(result_response(
+            message,
+            initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
+        )),
+        _ => None,
+    });
+    let client = McpClient::connect(transport.clone(), McpClientConfig::default())
+        .await
+        .expect("handshake");
+    let mut notifications = client.subscribe();
+
+    incoming
+        .send(notification("notifications/tools/list_changed", None))
+        .unwrap();
+    let notice = tokio::time::timeout(Duration::from_secs(2), notifications.recv())
+        .await
+        .expect("notification must arrive")
+        .expect("notification channel open");
+    assert_eq!(notice.method, "notifications/tools/list_changed");
     client.shutdown().await.unwrap();
     server.abort();
 }

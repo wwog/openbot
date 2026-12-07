@@ -17,7 +17,9 @@ fn allowlist_matches_exact_and_wildcard() {
 
 #[tokio::test]
 async fn connect_is_rejected_when_not_allowlisted() {
-    let proxy = start(vec!["allowed.example".to_owned()]).await.expect("proxy");
+    let proxy = start(vec!["allowed.example".to_owned()])
+        .await
+        .expect("proxy");
     let mut client = TcpStream::connect(proxy.addr()).await.expect("connect");
     client
         .write_all(b"CONNECT blocked.example:443 HTTP/1.1\r\nHost: blocked.example\r\n\r\n")

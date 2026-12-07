@@ -15,7 +15,7 @@ use axum::Router;
 use kameo::actor::{ActorRef, Spawn};
 use openbot_a2a::{
     A2aEdgeConfig, A2aService, AgentCard, FileTaskStore, RateLimitConfig, SharedTaskStore,
-    router_with_config,
+    agent_card, router_with_config, with_bearer_auth,
 };
 use openbot_actors::bot::{BotActorConfig, BotBus};
 use openbot_actors::bus::EventBus;
@@ -82,14 +82,14 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let log: Arc<dyn SessionLog> = Arc::new(FileSessionLog::new(&config.data_dir));
     let records: Arc<dyn SessionRecordStore> =
         Arc::new(FileSessionRecordStore::new(&config.data_dir));
-    let card = AgentCard::new(
+    let card = agent_card(
         "OpenBot",
         "OpenBot coding agent",
         format!("http://{}/a2a", config.bind),
         env!("CARGO_PKG_VERSION"),
     );
     let card = if config.a2a_token.is_some() {
-        card.with_bearer_auth()
+        with_bearer_auth(card)
     } else {
         card
     };

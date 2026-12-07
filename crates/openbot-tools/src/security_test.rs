@@ -54,3 +54,29 @@ fn danger_full_access_does_not_wrap() {
     .expect("wrap");
     assert_eq!(command.as_std().get_program(), "/bin/echo");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn glob_supports_braces_classes_and_subtree() {
+    let regex = regex_lite::Regex::new(&glob_to_regex("~/.aws/{credentials,config}").unwrap())
+        .expect("regex");
+    let home = std::env::var("HOME").expect("HOME");
+    assert!(regex.is_match(&format!("{home}/.aws/credentials")));
+    assert!(regex.is_match(&format!("{home}/.aws/config")));
+    assert!(!regex.is_match(&format!("{home}/.aws/other")));
+
+    let regex =
+        regex_lite::Regex::new(&glob_to_regex("/repo/**/.ssh/id_?*").unwrap()).expect("regex");
+    assert!(regex.is_match("/repo/.ssh/id_rsa"));
+    assert!(regex.is_match("/repo/a/b/.ssh/id_ed25519"));
+    assert!(!regex.is_match("/repo/a/b/.ssh/known_hosts"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn literal_glob_denies_the_whole_subtree() {
+    let regex = regex_lite::Regex::new(&glob_to_regex("/secret").unwrap()).expect("regex");
+    assert!(regex.is_match("/secret"));
+    assert!(regex.is_match("/secret/a/b"));
+    assert!(!regex.is_match("/secretary"));
+}

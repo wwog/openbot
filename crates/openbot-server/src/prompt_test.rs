@@ -31,3 +31,15 @@ fn never_policy_omits_escalation_instructions() {
     assert!(!text.contains("require_escalated"));
     assert!(!text.contains("request_permissions"));
 }
+
+#[test]
+fn allowlisted_network_is_explained_to_the_model() {
+    let security = SecurityProfile {
+        network: true,
+        network_allow: vec!["api.example.com".to_owned(), "*.openai.org".to_owned()],
+        ..SecurityProfile::default()
+    };
+    let text = permissions_instructions(&security, &ApprovalPolicy::OnRisk);
+    assert!(text.contains("enabled only for: api.example.com, *.openai.org"));
+    assert!(text.contains("harness proxy"));
+}

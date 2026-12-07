@@ -1,5 +1,3 @@
-use tokio::io::{AsyncWriteExt, BufReader, duplex};
-
 use super::*;
 
 #[test]
@@ -59,31 +57,4 @@ fn server_env_is_allowlisted_and_explicit_vars_are_added() {
         .find(|(key, _)| key == "PATH")
         .and_then(|(_, value)| value.as_deref());
     assert_eq!(path, Some("/explicit/path"));
-}
-
-#[tokio::test]
-async fn bounded_line_reader_handles_partial_lines_and_eof() {
-    let (client, mut server) = duplex(1024);
-    server
-        .write_all(b"{\"a\":1}\n\n{\"b\":2}\n{\"tail\":3}")
-        .await
-        .unwrap();
-    server.shutdown().await.unwrap();
-
-    let mut reader = BufReader::new(client);
-    assert_eq!(
-        read_line_bounded(&mut reader).await.unwrap().unwrap(),
-        b"{\"a\":1}"
-    );
-    assert_eq!(read_line_bounded(&mut reader).await.unwrap().unwrap(), b"");
-    assert_eq!(
-        read_line_bounded(&mut reader).await.unwrap().unwrap(),
-        b"{\"b\":2}"
-    );
-    // 最后一行没有换行符也必须交付，不能丢消息。
-    assert_eq!(
-        read_line_bounded(&mut reader).await.unwrap().unwrap(),
-        b"{\"tail\":3}"
-    );
-    assert!(read_line_bounded(&mut reader).await.unwrap().is_none());
 }

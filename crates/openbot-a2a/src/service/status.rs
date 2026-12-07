@@ -1,13 +1,14 @@
 //! A2A 状态投影：SessionLog → TaskState/artifacts；不改日志。
 //! 与 service.rs 同属 A2aService；单独拆文件控制模块大小。
-//! 不负责 enqueue/cancel 或 TaskStore 写入。
+//! wire 类型全部来自 `a2a-lf`；这里只决定字段内容。
 
+use a2a::types::{Artifact, Message, Part, Role, Task, TaskState, TaskStatus};
+use chrono::{DateTime, Utc};
 use openbot_core::EventPayload;
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::store::TaskRecord;
-use crate::task::{A2aMessage, A2aPart, A2aTask, Artifact, PendingApproval, TaskState, TaskStatus};
-use crate::util::rfc3339_from_ms;
 
 use super::{A2aError, A2aService};
 
@@ -88,29 +89,37 @@ impl A2aService {
         Ok(derived)
     }
 
-    pub(super) fn build_task(&self, record: &TaskRecord, derived: &DerivedTask) -> A2aTask {
-        let status_message = derived.status_text.as_ref().map(|text| {
-            let mut message = A2aMessage::user(format!("{}:status", record.task_id), text);
-            message.role = "agent".to_owned();
-            message.context_id = Some(record.context_id.clone());
-            message.task_id = Some(record.task_id.clone());
-            message
+    pub(super) fn build_task(&self, record: &TaskRecord, derived: &DerivedTask) -> Task {
+        let status_message = derived.status_text.as_ref().map(|text| Message {
+            message_id: format!("{}:status", record.task_id),
+            context_id: Some(record.context_id.to_string()),
+            task_id: Some(record.task_id.to_string()),
+            role: Role::Agent,
+            parts: vec![Part::text(text.clone())],
+            metadata: None,
+            extensions: None,
+            reference_task_ids: None,
         });
         let artifacts = match (&derived.state, &derived.final_text) {
             (TaskState::Completed, Some(text)) if !text.is_empty() => vec![Artifact {
                 artifact_id: format!("{}:final", record.task_id),
-                name: "final".to_owned(),
-                parts: vec![A2aPart::text(text)],
+                name: Some("final".to_owned()),
+                description: None,
+                parts: vec![Part::text(text.clone())],
+                metadata: None,
+                extensions: None,
             }],
             _ => Vec::new(),
         };
-        let history = vec![A2aMessage {
-            role: "user".to_owned(),
-            parts: vec![A2aPart::text(&record.input_text)],
+        let history = vec![Message {
             message_id: record.message_id.to_string(),
-            context_id: Some(record.context_id.clone()),
-            task_id: Some(record.task_id.clone()),
+            context_id: Some(record.context_id.to_string()),
+            task_id: Some(record.task_id.to_string()),
+            role: Role::User,
+            parts: vec![Part::text(record.input_text.clone())],
             metadata: None,
+            extensions: None,
+            reference_task_ids: None,
         }];
         let mut metadata = json!({
             "messageId": record.message_id,
@@ -124,18 +133,17 @@ impl A2aService {
             metadata["pendingApprovals"] =
                 serde_json::to_value(&derived.pending_approvals).unwrap_or_else(|_| json!([]));
         }
-        A2aTask {
-            kind: Some("task".to_owned()),
-            id: record.task_id.clone(),
-            context_id: record.context_id.clone(),
+        Task {
+            id: record.task_id.to_string(),
+            context_id: record.context_id.to_string(),
             status: TaskStatus {
-                state: derived.state,
-                timestamp: Some(rfc3339_from_ms(derived.updated_at_ms)),
+                state: derived.state.clone(),
+                timestamp: timestamp_ms(derived.updated_at_ms),
                 message: status_message,
             },
-            artifacts,
-            history,
-            metadata: Some(metadata),
+            artifacts: (!artifacts.is_empty()).then_some(artifacts),
+            history: Some(history),
+            metadata: value_to_map(metadata),
         }
     }
 }
@@ -176,5 +184,28 @@ impl DerivedTask {
             updated_at_ms,
             pending_approvals: Vec::new(),
         }
+    }
+}
+
+/// INPUT_REQUIRED 时暴露的待决审批；客户端用它构造续接消息。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub approval_id: openbot_core::ApprovalId,
+    pub tool_name: String,
+    pub summary: String,
+    pub risk: openbot_core::RiskLevel,
+    pub deadline_ms: u64,
+}
+
+pub(super) fn timestamp_ms(ms: u64) -> Option<DateTime<Utc>> {
+    i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+}
+fn value_to_map(value: Value) -> Option<std::collections::HashMap<String, Value>> {
+    match value {
+        Value::Object(map) => Some(map.into_iter().collect()),
+        _ => None,
     }
 }

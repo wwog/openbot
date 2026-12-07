@@ -11,12 +11,12 @@ use openbot_core::RiskLevel;
 use openbot_model::{ContentPart, ImageContent, ImageSource};
 use openbot_tools::tool::truncate_utf8;
 use openbot_tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
-use serde_json::{Value, json};
+use rmcp::model::{CallToolResult, ContentBlock, ToolAnnotations};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::client::McpClient;
 use crate::error::McpError;
-use crate::protocol::{McpCallToolResult, McpContent};
 
 /// 模型可见工具名前缀，与 codex `mcp__{server}__{tool}` 对齐。
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -37,18 +37,13 @@ pub struct McpToolAnnotations {
 
 impl McpToolAnnotations {
     #[must_use]
-    pub fn from_value(value: Option<&Value>) -> Self {
-        let flag = |key: &str| {
-            value
-                .and_then(|value| value.get(key))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        };
+    pub fn from_annotations(annotations: Option<&ToolAnnotations>) -> Self {
+        let flag = |value: Option<bool>| value.unwrap_or(false);
         Self {
-            read_only: flag("readOnlyHint"),
-            destructive: flag("destructiveHint"),
-            idempotent: flag("idempotentHint"),
-            open_world: flag("openWorldHint"),
+            read_only: flag(annotations.and_then(|annotations| annotations.read_only_hint)),
+            destructive: flag(annotations.and_then(|annotations| annotations.destructive_hint)),
+            idempotent: flag(annotations.and_then(|annotations| annotations.idempotent_hint)),
+            open_world: flag(annotations.and_then(|annotations| annotations.open_world_hint)),
         }
     }
 }
@@ -118,7 +113,7 @@ impl McpToolCatalog {
                 message: error.to_string(),
             }
         })?;
-        let client = Arc::new(McpClient::connect(Arc::new(transport), config).await?);
+        let client = Arc::new(McpClient::connect(transport, config).await?);
         Self::load(server, client).await
     }
 
@@ -137,7 +132,7 @@ impl McpToolCatalog {
         let mut used_names = HashSet::new();
 
         for tool in tools {
-            let raw_name = tool.name.clone();
+            let raw_name = tool.name.to_string();
             if raw_name.trim().is_empty() {
                 issues.push(McpCatalogIssue {
                     tool: raw_name,
@@ -145,7 +140,7 @@ impl McpToolCatalog {
                 });
                 continue;
             }
-            let (input_schema, note) = match normalize_schema(tool.input_schema) {
+            let (input_schema, note) = match normalize_schema((*tool.input_schema).clone()) {
                 Ok(schema) => schema,
                 Err(reason) => {
                     issues.push(McpCatalogIssue {
@@ -172,7 +167,10 @@ impl McpToolCatalog {
             }
             let description = tool
                 .description
-                .filter(|description| !description.trim().is_empty())
+                .as_deref()
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("MCP tool `{raw_name}` from server `{server}`"));
             entries.push(McpToolEntry {
                 server: server.clone(),
@@ -180,7 +178,7 @@ impl McpToolCatalog {
                 callable_name,
                 description,
                 input_schema,
-                annotations: McpToolAnnotations::from_value(tool.annotations.as_ref()),
+                annotations: McpToolAnnotations::from_annotations(tool.annotations.as_ref()),
             });
         }
 
@@ -318,7 +316,7 @@ impl Tool for McpToolAdapter {
 }
 
 impl McpToolAdapter {
-    fn to_output(&self, result: McpCallToolResult) -> ToolOutput {
+    fn to_output(&self, result: CallToolResult) -> ToolOutput {
         let had_content = !result.content.is_empty();
         let mut remaining = self.max_output_bytes;
         let mut truncated = false;
@@ -326,37 +324,52 @@ impl McpToolAdapter {
 
         for content in result.content {
             match content {
-                McpContent::Text(text) => {
-                    let (text, cut) = truncate_utf8(&text, remaining);
+                ContentBlock::Text(text) => {
+                    let (text, cut) = truncate_utf8(&text.text, remaining);
                     truncated |= cut;
                     remaining = remaining.saturating_sub(text.len());
                     if !text.is_empty() {
                         parts.push(ContentPart::Text(text));
                     }
                 }
-                McpContent::Image { media_type, data } => {
-                    if data.len() > remaining {
+                ContentBlock::Image(image) => {
+                    if image.data.len() > remaining {
                         truncated = true;
                         parts.push(ContentPart::Text(format!(
-                            "[mcp: image omitted ({media_type}, {} bytes)]",
-                            data.len()
+                            "[mcp: image omitted ({}, {} bytes)]",
+                            image.mime_type,
+                            image.data.len()
                         )));
                     } else {
-                        remaining -= data.len();
+                        remaining -= image.data.len();
                         parts.push(ContentPart::Image(ImageContent {
-                            media_type,
-                            source: ImageSource::Base64(data),
+                            media_type: image.mime_type,
+                            source: ImageSource::Base64(image.data),
                         }));
                     }
                 }
-                McpContent::Unsupported { kind, summary } => {
-                    let marker = unsupported_marker(&kind, summary.as_deref());
-                    let (text, cut) = truncate_utf8(&marker, remaining);
-                    truncated |= cut;
-                    remaining = remaining.saturating_sub(text.len());
-                    if !text.is_empty() {
-                        parts.push(ContentPart::Text(text));
-                    }
+                ContentBlock::Audio(audio) => {
+                    let marker = unsupported_marker("audio", Some(&audio.mime_type));
+                    push_marker(&mut parts, &mut remaining, &mut truncated, marker);
+                }
+                ContentBlock::Resource(resource) => {
+                    let uri = match &resource.resource {
+                        rmcp::model::ResourceContents::TextResourceContents { uri, .. }
+                        | rmcp::model::ResourceContents::BlobResourceContents { uri, .. } => {
+                            uri.as_str()
+                        }
+                        _ => "unknown",
+                    };
+                    let marker = unsupported_marker("resource", Some(uri));
+                    push_marker(&mut parts, &mut remaining, &mut truncated, marker);
+                }
+                ContentBlock::ResourceLink(link) => {
+                    let marker = unsupported_marker("resource_link", Some(&link.uri));
+                    push_marker(&mut parts, &mut remaining, &mut truncated, marker);
+                }
+                _ => {
+                    let marker = unsupported_marker("unknown", None);
+                    push_marker(&mut parts, &mut remaining, &mut truncated, marker);
                 }
             }
         }
@@ -384,7 +397,7 @@ impl McpToolAdapter {
 
         ToolOutput {
             parts,
-            is_error: result.is_error,
+            is_error: result.is_error.unwrap_or(false),
             truncated,
         }
     }
@@ -405,16 +418,21 @@ fn unsupported_marker(kind: &str, summary: Option<&str>) -> String {
     }
 }
 
-fn normalize_schema(schema: Option<Value>) -> Result<(Value, Option<String>), String> {
-    let Some(schema) = schema else {
-        return Ok((
-            json!({ "type": "object", "properties": {} }),
-            Some("missing inputSchema; defaulted to empty object".to_owned()),
-        ));
-    };
-    let Value::Object(mut map) = schema else {
-        return Err("inputSchema is not a JSON object".to_owned());
-    };
+fn push_marker(
+    parts: &mut Vec<ContentPart>,
+    remaining: &mut usize,
+    truncated: &mut bool,
+    marker: String,
+) {
+    let (text, cut) = truncate_utf8(&marker, *remaining);
+    *truncated |= cut;
+    *remaining = remaining.saturating_sub(text.len());
+    if !text.is_empty() {
+        parts.push(ContentPart::Text(text));
+    }
+}
+
+fn normalize_schema(mut map: Map<String, Value>) -> Result<(Value, Option<String>), String> {
     match map.get("type").and_then(Value::as_str) {
         None => {
             map.insert("type".to_owned(), json!("object"));

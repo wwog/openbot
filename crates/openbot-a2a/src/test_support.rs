@@ -13,10 +13,11 @@ use openbot_store::{MemorySessionLog, MemorySessionRecordStore};
 use openbot_testkit::fake_model::{FakeExchange, FakeModelProvider, fake_capabilities};
 use openbot_tools::ToolRegistry;
 
-use crate::card::AgentCard;
+use a2a::types::Task as A2aTask;
+
+use crate::card::agent_card;
 use crate::service::A2aService;
 use crate::store::MemoryTaskStore;
-use crate::task::A2aTask;
 
 pub struct Fixture {
     pub _dir: tempfile::TempDir,
@@ -79,7 +80,7 @@ pub async fn fixture(
         Arc::new(openbot_core::SystemClock),
         agent.clone(),
         dir.path().to_path_buf(),
-        AgentCard::new(
+        agent_card(
             "OpenBot",
             "OpenBot coding agent",
             "http://127.0.0.1:8787/a2a",
@@ -96,13 +97,17 @@ pub async fn fixture(
 }
 
 pub async fn get_task(fixture: &Fixture, task: &A2aTask) -> A2aTask {
-    fixture.service.get_task(&task.id).await.expect("get task")
+    fixture
+        .service
+        .get_task(&openbot_core::TurnId::from_string(task.id.clone()))
+        .await
+        .expect("get task")
 }
 
 pub async fn poll_state(
     fixture: &Fixture,
     task: &A2aTask,
-    expected: crate::task::TaskState,
+    expected: a2a::types::TaskState,
 ) -> A2aTask {
     for _ in 0..500 {
         let current = get_task(fixture, task).await;

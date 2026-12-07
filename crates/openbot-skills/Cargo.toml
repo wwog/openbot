@@ -11,7 +11,10 @@ openbot-core = { workspace = true }
 openbot-model = { workspace = true }
 openbot-tools = { workspace = true }
 async-trait = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+# YAML 解析用与 codex skills parser 相同的库；不手写子集。
+serde_yaml = "0.9"
 thiserror = { workspace = true }
 
 [dev-dependencies]

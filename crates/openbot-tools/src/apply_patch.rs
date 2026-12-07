@@ -11,6 +11,8 @@ use openbot_model::ToolDefinition;
 use serde_json::{Value, json};
 
 use crate::patch_parser::{Hunk, UpdateChunk, parse_patch};
+use crate::seek_sequence;
+use crate::text_file::{Replacement, SourceFile};
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 /// codex 的 apply_patch 是 FREEFORM 工具；这里保存 Lark 语法供支持 custom tool 的 provider 使用。
@@ -158,13 +160,11 @@ async fn apply_hunks(
                 if let Some(target) = move_to {
                     let target_display = target.clone();
                     let target = safe_path(cwd, security, &target).await?;
-                    crate::patch_io::write(&target, contents.as_bytes(), true)
-                        .map_err(io_error)?;
+                    crate::patch_io::write(&target, contents.as_bytes(), true).map_err(io_error)?;
                     crate::patch_io::remove_file(&path).map_err(io_error)?;
                     summary.push(format!("M {}", target_display.display()));
                 } else {
-                    crate::patch_io::write(&path, contents.as_bytes(), false)
-                        .map_err(io_error)?;
+                    crate::patch_io::write(&path, contents.as_bytes(), false).map_err(io_error)?;
                     summary.push(format!("M {}", display.display()));
                 }
             }
@@ -265,86 +265,101 @@ fn io_error(error: std::io::Error) -> ToolError {
     ToolError::Internal(error.to_string())
 }
 
-/// 应用 update chunks；保留原文件的行尾（LF/CRLF）与结尾换行习惯。
+/// 应用 update chunks；保留每行原始行尾（LF/CRLF/CR）与结尾换行习惯。
+/// 匹配算法逐字移植自 codex-rs/apply-patch（seek_sequence + text_file）。
 fn apply_chunks(original: &str, chunks: &[UpdateChunk]) -> Result<String, String> {
-    let line_ending = if original.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let normalized = original.replace("\r\n", "\n");
-    let had_trailing_newline = normalized.ends_with('\n');
-    let mut lines = normalized
-        .split('\n')
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if had_trailing_newline {
-        lines.pop();
-    }
-    if normalized.is_empty() {
-        lines.clear();
-    }
-
-    let mut cursor = 0;
-    for (index, chunk) in chunks.iter().enumerate() {
-        let position = if chunk.old_lines.is_empty() {
-            if let Some(context) = &chunk.context {
-                lines
-                    .iter()
-                    .enumerate()
-                    .skip(cursor)
-                    .find(|(_, line)| *line == context)
-                    .map(|(position, _)| position + 1)
-                    .ok_or_else(|| {
-                        format!("chunk {} context `{context}` was not found", index + 1)
-                    })?
-            } else {
-                cursor.min(lines.len())
-            }
-        } else {
-            find_sequence(&lines, &chunk.old_lines, cursor).ok_or_else(|| {
-                let context = chunk
-                    .context
-                    .as_deref()
-                    .map(|context| format!(" (context `{context}`)"))
-                    .unwrap_or_default();
-                format!(
-                    "chunk {} did not match at or after line {}{}",
-                    index + 1,
-                    cursor + 1,
-                    context
-                )
-            })?
-        };
-        if chunk.end_of_file && position + chunk.old_lines.len() != lines.len() {
-            return Err(format!(
-                "chunk {} is marked end-of-file but matching lines are not at the end",
-                index + 1
-            ));
-        }
-        lines.splice(
-            position..position + chunk.old_lines.len(),
-            chunk.new_lines.iter().cloned(),
-        );
-        cursor = position + chunk.new_lines.len();
-    }
-
-    let mut result = lines.join(line_ending);
-    if had_trailing_newline || (original.is_empty() && !lines.is_empty()) {
-        result.push_str(line_ending);
-    }
-    Ok(result)
+    let mut source_file = SourceFile::parse(original);
+    let original_lines = source_file.line_texts();
+    let replacements = compute_replacements(&original_lines, chunks)?;
+    source_file.apply_replacements(&replacements);
+    Ok(source_file.into_contents())
 }
 
-fn find_sequence(lines: &[String], needle: &[String], from: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(from.min(lines.len()));
+/// 计算 `(start_index, old_len, new_lines)`；上下文行保留原文件内容与行尾。
+fn compute_replacements(
+    original_lines: &[String],
+    chunks: &[UpdateChunk],
+) -> Result<Vec<Replacement>, String> {
+    let mut replacements = Vec::new();
+    let mut line_index = 0;
+
+    for (index, chunk) in chunks.iter().enumerate() {
+        if let Some(context_line) = &chunk.context {
+            let Some(found) = seek_sequence::seek_sequence(
+                original_lines,
+                std::slice::from_ref(context_line),
+                line_index,
+                false,
+            ) else {
+                return Err(format!(
+                    "chunk {} context `{context_line}` was not found",
+                    index + 1
+                ));
+            };
+            line_index = found + 1;
+        }
+
+        if chunk.old_lines.is_empty() {
+            replacements.push((original_lines.len(), 0, chunk.new_lines.clone()));
+            continue;
+        }
+
+        // 末尾空行表示文件最后的换行；SourceFile 把它挂在前一行上，直接搜会落空。
+        let mut pattern: &[String] = &chunk.old_lines;
+        let mut new_slice: &[String] = &chunk.new_lines;
+        let mut found =
+            seek_sequence::seek_sequence(original_lines, pattern, line_index, chunk.end_of_file);
+        if found.is_none() && pattern.last().is_some_and(String::is_empty) {
+            pattern = &pattern[..pattern.len() - 1];
+            if new_slice.last().is_some_and(String::is_empty) {
+                new_slice = &new_slice[..new_slice.len() - 1];
+            }
+            found = seek_sequence::seek_sequence(
+                original_lines,
+                pattern,
+                line_index,
+                chunk.end_of_file,
+            );
+        }
+
+        let Some(start_idx) = found else {
+            return Err(format!(
+                "chunk {} did not match at or after line {}:\n{}",
+                index + 1,
+                line_index + 1,
+                chunk.old_lines.join("\n")
+            ));
+        };
+
+        // 上下文行在 old/new 两侧都存在；保留原行，避免混合行尾被统一改写。
+        let mut old_start = 0;
+        let mut new_start = 0;
+        for &(old_context, new_context) in &chunk.context_line_indices {
+            if old_context >= pattern.len() || new_context >= new_slice.len() {
+                break;
+            }
+            if old_start != old_context || new_start != new_context {
+                replacements.push((
+                    start_idx + old_start,
+                    old_context - old_start,
+                    new_slice[new_start..new_context].to_vec(),
+                ));
+            }
+            old_start = old_context + 1;
+            new_start = new_context + 1;
+        }
+        if old_start != pattern.len() || new_start != new_slice.len() {
+            replacements.push((
+                start_idx + old_start,
+                pattern.len() - old_start,
+                new_slice[new_start..].to_vec(),
+            ));
+        }
+        line_index = start_idx + pattern.len();
     }
-    if needle.len() > lines.len() {
-        return None;
-    }
-    (from..=lines.len() - needle.len())
-        .find(|&position| &lines[position..position + needle.len()] == needle)
+
+    replacements.sort_by_key(|(index, _, _)| *index);
+    Ok(replacements)
 }
 
 #[cfg(test)]

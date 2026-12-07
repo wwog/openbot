@@ -9,7 +9,7 @@ use openbot_core::ToolPolicy;
 use openbot_model::ToolDefinition;
 use serde_json::Value;
 
-use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tool::{Tool, ToolContext, ToolError, ToolOutput, enforce_output_budget};
 
 /// 工具注册表；克隆 Arc 后跨 session 共享。
 #[derive(Default)]
@@ -81,6 +81,7 @@ impl ToolRegistry {
             .ok_or_else(|| ToolError::Unavailable(format!("unknown tool {name}")))?;
         let cancel = ctx.cancel.clone();
         let limit = tool.timeout();
+        let max_output_bytes = tool.max_output_bytes();
         let mut handle = tokio::spawn(async move { tool.execute(ctx, args).await });
         tokio::select! {
             biased;
@@ -94,7 +95,10 @@ impl ToolRegistry {
                         handle.abort();
                         Err(ToolError::Timeout)
                     }
-                    Ok(Ok(result)) => result,
+                    Ok(Ok(result)) => result.map(|mut output| {
+                        enforce_output_budget(&mut output, max_output_bytes);
+                        output
+                    }),
                     Ok(Err(join_error)) => Err(ToolError::Panic(join_error.to_string())),
                 }
             }

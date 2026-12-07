@@ -54,13 +54,36 @@ async fn rejects_unknown_extension() {
 
 #[test]
 fn base64_matches_rfc4648_padding() {
-    assert_eq!(base64_encode(b"f"), "Zg==");
-    assert_eq!(base64_encode(b"fo"), "Zm8=");
-    assert_eq!(base64_encode(b"foo"), "Zm9v");
-    assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    use base64::Engine;
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    assert_eq!(encode(b"f"), "Zg==");
+    assert_eq!(encode(b"fo"), "Zm8=");
+    assert_eq!(encode(b"foo"), "Zm9v");
+    assert_eq!(encode(b"foobar"), "Zm9vYmFy");
 }
 
 #[test]
 fn media_type_is_case_insensitive() {
-    assert_eq!(media_type(Path::new("A.JPEG")).unwrap(), "image/jpeg");
+    assert_eq!(
+        extension_media_type(Path::new("A.JPEG")).unwrap(),
+        "image/jpeg"
+    );
+}
+
+#[tokio::test]
+async fn rejects_extension_content_mismatch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("fake.png"),
+        [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10],
+    )
+    .expect("write");
+    let error = ViewImageTool
+        .execute(ToolContext::new(dir.path()), json!({ "path": "fake.png" }))
+        .await
+        .expect_err("jpeg bytes with png extension must fail");
+    assert!(
+        error.to_string().contains("does not match extension"),
+        "{error}"
+    );
 }

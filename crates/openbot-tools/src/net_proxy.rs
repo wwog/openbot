@@ -30,7 +30,6 @@ impl NetworkProxy {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
-
 }
 
 impl Drop for NetworkProxy {
@@ -158,7 +157,7 @@ async fn handle(mut client: TcpStream, allow: Arc<AllowList>) -> io::Result<()> 
     let (host, port, origin) = match parse_http_target(target) {
         Some(parsed) => parsed,
         None => {
-            let Some(host) = header_value(&header, "host") else {
+            let Some(host) = host_header(&buffer[..header_end]) else {
                 return reject(&mut client).await;
             };
             let Some((host, port)) = split_host_port(&host, 80) else {
@@ -207,17 +206,26 @@ async fn read_headers(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> io::Resul
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "EOF"));
         }
         buffer.extend_from_slice(&chunk[..read]);
-        if let Some(index) = find_headers_end(buffer) {
+        if let Some(index) = complete_request_len(buffer) {
             return Ok(index);
         }
         if buffer.len() > MAX_HEADER_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "header too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "header too large",
+            ));
         }
     }
 }
 
-fn find_headers_end(buffer: &[u8]) -> Option<usize> {
-    buffer.windows(4).position(|window| window == b"\r\n\r\n").map(|index| index + 4)
+/// 用 httparse 判定请求头是否完整；同时拒绝非法 header 语法。
+fn complete_request_len(buffer: &[u8]) -> Option<usize> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    match request.parse(buffer) {
+        Ok(httparse::Status::Complete(len)) => Some(len),
+        _ => None,
+    }
 }
 
 fn split_host_port(target: &str, default_port: u16) -> Option<(String, u16)> {
@@ -251,11 +259,17 @@ fn parse_http_target(target: &str) -> Option<(String, u16, String)> {
     Some((host, port, path.to_owned()))
 }
 
-fn header_value(header: &str, name: &str) -> Option<String> {
-    header.lines().find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
-    })
+fn host_header(buffer: &[u8]) -> Option<String> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(_) = request.parse(buffer).ok()? else {
+        return None;
+    };
+    request
+        .headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("host"))
+        .map(|header| String::from_utf8_lossy(header.value).trim().to_owned())
 }
 
 async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
@@ -286,9 +300,7 @@ async fn bad_gateway(client: &mut TcpStream) -> io::Result<()> {
 }
 
 async fn respond(client: &mut TcpStream, status: &str) -> io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     client.write_all(response.as_bytes()).await
 }
 

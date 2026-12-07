@@ -178,6 +178,31 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError>;
 }
 
+/// 按工具声明的 `max_output_bytes` 截断文本部分；图片不受文本预算影响。
+/// registry 统一调用，避免每个工具各自实现一套上限。
+pub fn enforce_output_budget(output: &mut ToolOutput, max_bytes: usize) {
+    let mut remaining = max_bytes;
+    let mut parts = Vec::with_capacity(output.parts.len());
+    for part in std::mem::take(&mut output.parts) {
+        match part {
+            ContentPart::Text(text) => {
+                if remaining == 0 {
+                    output.truncated = true;
+                    continue;
+                }
+                let (text, cut) = truncate_utf8(&text, remaining);
+                output.truncated |= cut;
+                remaining = remaining.saturating_sub(text.len());
+                if !text.is_empty() {
+                    parts.push(ContentPart::Text(text));
+                }
+            }
+            image => parts.push(image),
+        }
+    }
+    output.parts = parts;
+}
+
 /// 按 UTF-8 边界截断，避免把多字节字符劈开。
 #[must_use]
 pub fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {

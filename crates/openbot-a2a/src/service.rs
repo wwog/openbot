@@ -1,11 +1,15 @@
 //! A2A 服务：SendMessage/GetTask/CancelTask 与 task↔turn 状态投影。
-//! contextId=SessionId，taskId=TurnId；messageId 通过 TaskStore 幂等。
+//! wire 类型、错误码、方法名来自官方 `a2a-lf`；这里只做 OpenBot 的 session/turn 映射。
 //! 不执行模型/工具；幂等与状态最终以 SessionLog 为准。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use a2a::agent_card::AgentCard;
+use a2a::errors::error_code;
+use a2a::jsonrpc::{JsonRpcError, JsonRpcId, JsonRpcRequest, JsonRpcResponse};
+use a2a::types::{Role, SendMessageRequest, SendMessageResponse, Task, TaskState};
 use kameo::actor::ActorRef;
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::{EnqueueMode, EnqueueTurn};
@@ -21,24 +25,32 @@ use openbot_store::SessionLog;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::card::AgentCard;
-use crate::jsonrpc::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, codes};
 use crate::store::{SharedTaskStore, TaskRecord};
-use crate::task::{A2aMessage, A2aTask, TaskState};
 
 mod status;
 pub(crate) mod stream;
 
 use self::status::DerivedTask;
+pub use self::status::PendingApproval;
 
-/// SendMessage 参数。
+/// SendMessage 参数；官方 v1 形状（message/configuration/metadata）。
+pub type SendMessageParams = SendMessageRequest;
+
+/// GetTask/CancelTask 参数；`id` 是 v1 字段，`taskId` 仅兼容 v0.3 客户端。
 #[derive(Clone, Debug, Deserialize)]
-pub struct SendMessageParams {
-    pub message: A2aMessage,
-    #[serde(default)]
-    pub configuration: Option<Value>,
-    #[serde(default)]
-    pub metadata: Option<Value>,
+pub struct GetTaskParams {
+    #[serde(alias = "taskId")]
+    pub id: String,
+}
+
+impl GetTaskParams {
+    pub(crate) fn task_id_value(&self) -> Result<TurnId, A2aError> {
+        let id = self.id.trim();
+        if id.is_empty() {
+            return Err(A2aError::invalid_params("id is required"));
+        }
+        Ok(TurnId::from_string(id))
+    }
 }
 
 /// INPUT_REQUIRED 续接消息里的审批决定。
@@ -51,39 +63,18 @@ struct ApprovalResolution {
     reason: Option<String>,
 }
 
-/// GetTask/CancelTask 参数；同时接受 id 与 taskId。
-#[derive(Clone, Debug, Deserialize)]
-pub struct GetTaskParams {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "taskId")]
-    pub task_id: Option<String>,
-}
-
-impl GetTaskParams {
-    pub(crate) fn task_id_value(&self) -> Result<TurnId, A2aError> {
-        self.id
-            .as_deref()
-            .or(self.task_id.as_deref())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(TurnId::from_string)
-            .ok_or_else(|| A2aError::invalid_params("id or taskId is required"))
-    }
-}
-
 /// A2A 错误；携带 JSON-RPC code。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct A2aError {
-    pub code: i64,
+    pub code: i32,
     pub message: String,
     pub data: Option<Value>,
 }
 
 impl A2aError {
     #[must_use]
-    pub fn new(code: i64, message: impl Into<String>) -> Self {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -93,30 +84,35 @@ impl A2aError {
 
     #[must_use]
     pub fn invalid_params(message: impl Into<String>) -> Self {
-        Self::new(codes::INVALID_PARAMS, message)
+        Self::new(error_code::INVALID_PARAMS, message)
     }
 
     #[must_use]
     pub fn task_not_found(task_id: &TurnId) -> Self {
-        Self::new(codes::TASK_NOT_FOUND, format!("task {task_id} not found"))
+        Self::new(
+            error_code::TASK_NOT_FOUND,
+            format!("task {task_id} not found"),
+        )
     }
 
+    /// v1 没有 session-not-found 错误码；按参数错误返回，避免占用标准码。
     #[must_use]
     pub fn session_not_found(session_id: &SessionId) -> Self {
         Self::new(
-            codes::SESSION_NOT_FOUND,
+            error_code::INVALID_PARAMS,
             format!("session {session_id} not found"),
         )
     }
 
+    /// 任务存在但不能续接；v1 用 TaskNotCancelable 以外的 INVALID_REQUEST。
     #[must_use]
     pub fn rejected(message: impl Into<String>) -> Self {
-        Self::new(codes::TASK_REJECTED, message)
+        Self::new(error_code::INVALID_REQUEST, message)
     }
 
     #[must_use]
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(codes::INTERNAL_ERROR, message)
+        Self::new(error_code::INTERNAL_ERROR, message)
     }
 
     #[must_use]
@@ -186,9 +182,9 @@ impl A2aService {
     }
 
     /// SendMessage：幂等创建 task/turn；带 taskId 时续接 INPUT_REQUIRED 任务。
-    pub async fn send_message(&self, params: SendMessageParams) -> Result<A2aTask, A2aError> {
-        if params.message.role != "user" {
-            return Err(A2aError::invalid_params("message.role must be user"));
+    pub async fn send_message(&self, params: SendMessageParams) -> Result<Task, A2aError> {
+        if params.message.role != Role::User {
+            return Err(A2aError::invalid_params("message.role must be ROLE_USER"));
         }
         let message_id = params.message.message_id.trim();
         if message_id.is_empty() {
@@ -204,26 +200,28 @@ impl A2aService {
             return self.get_task(&existing.task_id).await;
         }
         if let Some(task_id) = params.message.task_id.clone() {
-            return self.continue_task(params, task_id, message_id).await;
+            return self
+                .continue_task(params, TurnId::from_string(task_id), message_id)
+                .await;
         }
         let text = params
             .message
-            .text_content()
+            .text()
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| {
-                A2aError::invalid_params("message must contain at least one text part")
-            })?;
+            .ok_or_else(|| A2aError::invalid_params("message must contain at least one text part"))?
+            .to_owned();
 
         let (session_id, handle) = if let Some(context_id) = &params.message.context_id {
+            let session_id = SessionId::from_string(context_id.clone());
             let handle = self
                 .supervisor
                 .ask(GetSessionHandle {
-                    session_id: context_id.clone(),
+                    session_id: session_id.clone(),
                 })
                 .await
                 .map_err(|error| A2aError::internal(error.to_string()))?
-                .ok_or_else(|| A2aError::session_not_found(context_id))?;
-            (context_id.clone(), handle)
+                .ok_or_else(|| A2aError::session_not_found(&session_id))?;
+            (session_id, handle)
         } else {
             let spec = SessionSpec::new(self.default_agent.clone(), self.default_cwd.clone())
                 .with_client_key(format!("a2a:{message_id}"));
@@ -278,7 +276,7 @@ impl A2aService {
         params: SendMessageParams,
         task_id: TurnId,
         message_id: ClientMsgId,
-    ) -> Result<A2aTask, A2aError> {
+    ) -> Result<Task, A2aError> {
         let record = self
             .tasks
             .get(&task_id)
@@ -286,7 +284,7 @@ impl A2aService {
             .map_err(|error| A2aError::internal(error.to_string()))?
             .ok_or_else(|| A2aError::task_not_found(&task_id))?;
         if let Some(context_id) = &params.message.context_id
-            && context_id != &record.context_id
+            && context_id != &record.context_id.to_string()
         {
             return Err(A2aError::invalid_params(format!(
                 "message.contextId {context_id} does not match task context {}",
@@ -357,13 +355,13 @@ impl A2aService {
         let derived = self.derive(&record).await?;
         let _ = self
             .tasks
-            .update_state(&task_id, derived.state, derived.updated_at_ms)
+            .update_state(&task_id, derived.state.clone(), derived.updated_at_ms)
             .await;
         Ok(self.build_task(&record, &derived))
     }
 
     /// GetTask：从 SessionLog 投影当前状态，并更新 TaskStore 缓存。
-    pub async fn get_task(&self, task_id: &TurnId) -> Result<A2aTask, A2aError> {
+    pub async fn get_task(&self, task_id: &TurnId) -> Result<Task, A2aError> {
         let record = self
             .tasks
             .get(task_id)
@@ -373,13 +371,13 @@ impl A2aService {
         let derived = self.derive(&record).await?;
         let _ = self
             .tasks
-            .update_state(task_id, derived.state, derived.updated_at_ms)
+            .update_state(task_id, derived.state.clone(), derived.updated_at_ms)
             .await;
         Ok(self.build_task(&record, &derived))
     }
 
     /// CancelTask：取消对应 turn，再读取最终状态。
-    pub async fn cancel_task(&self, task_id: &TurnId) -> Result<A2aTask, A2aError> {
+    pub async fn cancel_task(&self, task_id: &TurnId) -> Result<Task, A2aError> {
         let record = self
             .tasks
             .get(task_id)
@@ -403,61 +401,82 @@ impl A2aService {
     }
 
     /// JSON-RPC 入口；始终返回一条 JSON-RPC 响应。
+    /// JSON 语法错误 → PARSE_ERROR；合法 JSON 但 shape 不对 → INVALID_REQUEST，并尽量回显 id。
     pub async fn handle_jsonrpc(&self, body: &str) -> String {
-        let request = match serde_json::from_str::<JsonRpcRequest>(body) {
+        let value: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(error) => {
+                return self.encode_response(JsonRpcResponse::error(
+                    JsonRpcId::Null,
+                    JsonRpcError {
+                        code: error_code::PARSE_ERROR,
+                        message: error.to_string(),
+                        data: None,
+                    },
+                ));
+            }
+        };
+        let request = match serde_json::from_value::<JsonRpcRequest>(value.clone()) {
             Ok(request) => request,
             Err(error) => {
-                return self.encode_response(JsonRpcResponse::err(
-                    Value::Null,
-                    JsonRpcError::new(codes::PARSE_ERROR, error.to_string()),
+                let id = value
+                    .get("id")
+                    .cloned()
+                    .and_then(|id| serde_json::from_value(id).ok())
+                    .unwrap_or(JsonRpcId::Null);
+                return self.encode_response(JsonRpcResponse::error(
+                    id,
+                    JsonRpcError {
+                        code: error_code::INVALID_REQUEST,
+                        message: error.to_string(),
+                        data: None,
+                    },
                 ));
             }
         };
         let id = request.id.clone();
         if request.jsonrpc != "2.0" {
-            return self.encode_response(JsonRpcResponse::err(
+            return self.encode_response(JsonRpcResponse::error(
                 id,
-                JsonRpcError::new(codes::INVALID_REQUEST, "jsonrpc must be 2.0"),
+                JsonRpcError {
+                    code: error_code::INVALID_REQUEST,
+                    message: "jsonrpc must be 2.0".to_owned(),
+                    data: None,
+                },
             ));
         }
-        let result = self.dispatch(&request.method, request.params).await;
-        match result {
-            Ok(task) => match serde_json::to_value(task) {
-                Ok(value) => self.encode_response(JsonRpcResponse::ok(id, value)),
-                Err(error) => self.encode_response(JsonRpcResponse::err(
-                    id,
-                    JsonRpcError::new(codes::INTERNAL_ERROR, error.to_string()),
-                )),
-            },
-            Err(error) => self.encode_response(JsonRpcResponse::err(id, error.into())),
+        match self.dispatch(&request.method, request.params).await {
+            Ok(value) => self.encode_response(JsonRpcResponse::success(id, value)),
+            Err(error) => self.encode_response(JsonRpcResponse::error(id, error.into())),
         }
     }
 
-    async fn dispatch(&self, method: &str, params: Option<Value>) -> Result<A2aTask, A2aError> {
+    async fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, A2aError> {
+        let params = || {
+            params
+                .clone()
+                .ok_or_else(|| A2aError::invalid_params("params are required"))
+        };
         match method {
             "SendMessage" | "message/send" => {
-                let params: SendMessageParams = serde_json::from_value(
-                    params.ok_or_else(|| A2aError::invalid_params("params are required"))?,
-                )
-                .map_err(|error| A2aError::invalid_params(error.to_string()))?;
-                self.send_message(params).await
+                let params: SendMessageParams = serde_json::from_value(params()?)
+                    .map_err(|error| A2aError::invalid_params(error.to_string()))?;
+                let task = self.send_message(params).await?;
+                to_value(SendMessageResponse::Task(task))
             }
             "GetTask" | "tasks/get" => {
-                let params: GetTaskParams = serde_json::from_value(
-                    params.ok_or_else(|| A2aError::invalid_params("params are required"))?,
-                )
-                .map_err(|error| A2aError::invalid_params(error.to_string()))?;
-                self.get_task(&params.task_id_value()?).await
+                let params: GetTaskParams = serde_json::from_value(params()?)
+                    .map_err(|error| A2aError::invalid_params(error.to_string()))?;
+                to_value(self.get_task(&params.task_id_value()?).await?)
             }
             "CancelTask" | "tasks/cancel" => {
-                let params: GetTaskParams = serde_json::from_value(
-                    params.ok_or_else(|| A2aError::invalid_params("params are required"))?,
-                )
-                .map_err(|error| A2aError::invalid_params(error.to_string()))?;
-                self.cancel_task(&params.task_id_value()?).await
+                // v1 CancelTask 只要求 id；用 GetTaskParams 兼容 taskId 别名。
+                let params: GetTaskParams = serde_json::from_value(params()?)
+                    .map_err(|error| A2aError::invalid_params(error.to_string()))?;
+                to_value(self.cancel_task(&params.task_id_value()?).await?)
             }
             _ => Err(A2aError::new(
-                codes::METHOD_NOT_FOUND,
+                error_code::METHOD_NOT_FOUND,
                 format!("method {method} not found"),
             )),
         }
@@ -467,7 +486,7 @@ impl A2aService {
         serde_json::to_string(&response).unwrap_or_else(|error| {
             format!(
                 "{{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{{\"code\":{},\"message\":\"serialize: {}\"}}}}",
-                codes::INTERNAL_ERROR, error
+                error_code::INTERNAL_ERROR, error
             )
         })
     }
@@ -475,6 +494,10 @@ impl A2aService {
     fn now_ms(&self) -> u64 {
         self.clock.now_ms()
     }
+}
+
+fn to_value(value: impl serde::Serialize) -> Result<Value, A2aError> {
+    serde_json::to_value(value).map_err(|error| A2aError::internal(error.to_string()))
 }
 
 fn map_handle_error(error: openbot_actors::session::SessionHandleError) -> A2aError {
@@ -506,7 +529,8 @@ fn approval_resolutions(params: &SendMessageParams) -> Result<Vec<ApprovalResolu
                 .map_err(invalid);
         }
         if metadata.get("approvalId").is_some() {
-            return serde_json::from_value::<ApprovalResolution>(metadata.clone())
+            let value = Value::Object(metadata.clone().into_iter().collect());
+            return serde_json::from_value::<ApprovalResolution>(value)
                 .map(|approval| vec![approval])
                 .map_err(invalid);
         }

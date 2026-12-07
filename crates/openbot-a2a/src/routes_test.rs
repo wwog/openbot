@@ -30,6 +30,12 @@ async fn rpc(app: &axum::Router, body: Value) -> JsonRpcResponse {
     serde_json::from_slice(&body).expect("jsonrpc")
 }
 
+fn task_from_result(response: JsonRpcResponse) -> A2aTask {
+    let result = response.result.expect("result");
+    let task = result.get("task").cloned().unwrap_or(result);
+    serde_json::from_value(task).expect("task")
+}
+
 async fn get_task_http(app: &axum::Router, task_id: &str) -> A2aTask {
     let response = rpc(
         app,
@@ -41,7 +47,7 @@ async fn get_task_http(app: &axum::Router, task_id: &str) -> A2aTask {
         }),
     )
     .await;
-    serde_json::from_value(response.result.expect("result")).expect("task")
+    task_from_result(response)
 }
 
 #[tokio::test]
@@ -70,15 +76,15 @@ async fn approval_continuation_over_http_reuses_same_task() {
             "method": "SendMessage",
             "params": {
                 "message": {
-                    "role": "user",
-                    "parts": [{ "kind": "text", "text": "run shell" }],
+                    "role": "ROLE_USER",
+                    "parts": [{ "text": "run shell" }],
                     "messageId": "msg_http_cont"
                 }
             }
         }),
     )
     .await;
-    let task: A2aTask = serde_json::from_value(response.result.expect("result")).expect("task");
+    let task: A2aTask = task_from_result(response);
 
     let mut waiting = task.clone();
     for _ in 0..500 {
@@ -101,8 +107,8 @@ async fn approval_continuation_over_http_reuses_same_task() {
         "method": "SendMessage",
         "params": {
             "message": {
-                "role": "user",
-                "parts": [{ "kind": "text", "text": "approve" }],
+                "role": "ROLE_USER",
+                "parts": [{ "text": "approve" }],
                 "messageId": "msg_http_cont_approve",
                 "contextId": task.context_id,
                 "taskId": task.id,
@@ -116,8 +122,7 @@ async fn approval_continuation_over_http_reuses_same_task() {
         }
     });
     let response = rpc(&app, continuation.clone()).await;
-    let continued: A2aTask =
-        serde_json::from_value(response.result.expect("result")).expect("continued task");
+    let continued: A2aTask = task_from_result(response);
     assert_eq!(continued.id, task.id);
     assert!(matches!(
         continued.status.state,
@@ -134,14 +139,13 @@ async fn approval_continuation_over_http_reuses_same_task() {
     }
     assert_eq!(completed.status.state, TaskState::Completed);
     assert_eq!(
-        completed.artifacts[0].parts,
+        completed.artifacts.as_ref().unwrap()[0].parts,
         vec![A2aPart::text("http continued")]
     );
 
     // 同一续接 messageId 重试必须返回同一 task。
     let response = rpc(&app, continuation).await;
-    let retried: A2aTask =
-        serde_json::from_value(response.result.expect("result")).expect("retried task");
+    let retried: A2aTask = task_from_result(response);
     assert_eq!(retried.id, task.id);
 }
 
@@ -172,7 +176,7 @@ async fn agent_card_and_jsonrpc_are_exposed_over_http() {
         .expect("body");
     let card: serde_json::Value = serde_json::from_slice(&body).expect("card json");
     assert_eq!(card["name"], "OpenBot");
-    assert_eq!(card["protocolVersion"], "1.0");
+    assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
 
     let response = app
         .oneshot(
@@ -181,7 +185,7 @@ async fn agent_card_and_jsonrpc_are_exposed_over_http() {
                 .uri("/a2a")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"user","parts":[{"kind":"text","text":"hello http"}],"messageId":"msg_http"}}}"#,
+                    r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hello http"}],"messageId":"msg_http"}}}"#,
                 ))
                 .expect("request"),
         )
@@ -192,9 +196,12 @@ async fn agent_card_and_jsonrpc_are_exposed_over_http() {
         .await
         .expect("body");
     let response: JsonRpcResponse = serde_json::from_slice(&body).expect("jsonrpc");
-    let task: A2aTask = serde_json::from_value(response.result.expect("result")).expect("task");
+    let task: A2aTask = task_from_result(response);
     assert_eq!(task.status.state, TaskState::Submitted);
-    assert_eq!(task.history[0].parts, vec![A2aPart::text("hello http")]);
+    assert_eq!(
+        task.history.as_ref().unwrap()[0].parts,
+        vec![A2aPart::text("hello http")]
+    );
 }
 
 #[tokio::test]
@@ -206,7 +213,7 @@ async fn streaming_sse_and_last_event_id_reconnect() {
     )
     .await;
     let app = router(fixture.service.clone());
-    let body = r#"{"jsonrpc":"2.0","id":"stream","method":"SendStreamingMessage","params":{"message":{"role":"user","parts":[{"kind":"text","text":"stream over http"}],"messageId":"msg_stream_http"}}}"#;
+    let body = r#"{"jsonrpc":"2.0","id":"stream","method":"SendStreamingMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"stream over http"}],"messageId":"msg_stream_http"}}}"#;
     let response = app
         .clone()
         .oneshot(
@@ -255,7 +262,7 @@ async fn streaming_sse_and_last_event_id_reconnect() {
         .await
         .expect("resume response");
     let (raw, _) = read_until_completed(response).await;
-    assert!(raw.contains("\"state\":\"completed\""), "{raw}");
+    assert!(raw.contains("\"state\":\"TASK_STATE_COMPLETED\""), "{raw}");
 }
 
 async fn read_until_completed(response: axum::response::Response) -> (String, u64) {
@@ -266,7 +273,7 @@ async fn read_until_completed(response: axum::response::Response) -> (String, u6
             let frame = body.frame().await.expect("frame").expect("data frame");
             if let Ok(data) = frame.into_data() {
                 raw.push_str(&String::from_utf8_lossy(&data));
-                if raw.contains("\"state\":\"completed\"") {
+                if raw.contains("\"state\":\"TASK_STATE_COMPLETED\"") {
                     return;
                 }
             }
@@ -337,7 +344,7 @@ async fn bearer_auth_protects_jsonrpc_but_not_agent_card() {
         .await
         .expect("body");
     let response: JsonRpcResponse = serde_json::from_slice(&body).expect("jsonrpc");
-    assert_eq!(response.error.expect("error").code, codes::AUTH_REQUIRED);
+    assert_eq!(response.error.expect("error").code, AUTH_REQUIRED);
 
     let wrong = app
         .clone()
@@ -378,7 +385,7 @@ async fn bearer_auth_protects_jsonrpc_but_not_agent_card() {
                 .header("content-type", "application/json")
                 .header("authorization", "Bearer a2a-secret")
                 .body(Body::from(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"user","parts":[{"kind":"text","text":"hello"}],"messageId":"msg_auth"}}}"#,
+                    r#"{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","parts":[{"text":"hello"}],"messageId":"msg_auth"}}}"#,
                 ))
                 .expect("request"),
         )
@@ -389,7 +396,7 @@ async fn bearer_auth_protects_jsonrpc_but_not_agent_card() {
         .await
         .expect("body");
     let response: JsonRpcResponse = serde_json::from_slice(&body).expect("jsonrpc");
-    let task: A2aTask = serde_json::from_value(response.result.expect("result")).expect("task");
+    let task: A2aTask = task_from_result(response);
     assert_eq!(task.status.state, TaskState::Submitted);
 }
 
@@ -440,7 +447,7 @@ async fn rate_limit_returns_429_with_retry_after_and_resets() {
         .await
         .expect("body");
     let response: JsonRpcResponse = serde_json::from_slice(&body).expect("jsonrpc");
-    assert_eq!(response.error.expect("error").code, codes::RATE_LIMITED);
+    assert_eq!(response.error.expect("error").code, RATE_LIMITED);
 
     // Agent Card 不占限流桶。
     let card = app

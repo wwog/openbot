@@ -11,12 +11,17 @@ openbot-actors = { workspace = true }
 openbot-core = { workspace = true }
 openbot-model = { workspace = true }
 openbot-store = { workspace = true }
+# A2A v1 wire 类型、Agent Card、错误码全部来自官方 SDK；本 crate 只做 domain 映射。
+# 协议适配类依赖 pin 精确版本，不跟随 main。
+a2a-lf = "=0.4.3"
+chrono = "0.4"
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 kameo = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

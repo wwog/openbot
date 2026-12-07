@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use headless_chrome::{Browser, LaunchOptions};
-use openbot_a2a::{AgentCard, MemoryTaskStore};
+use openbot_a2a::MemoryTaskStore;
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
@@ -92,7 +92,7 @@ async fn start_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>)
         A2aConfig {
             edge: openbot_a2a::A2aEdgeConfig::default(),
             tasks: Arc::new(MemoryTaskStore::new()),
-            card: AgentCard::new(
+            card: openbot_a2a::agent_card(
                 "OpenBot",
                 "OpenBot coding agent",
                 "http://127.0.0.1/a2a",

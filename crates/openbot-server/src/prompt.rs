@@ -18,17 +18,22 @@ const REQUEST_PERMISSIONS_TOOL: &str = "# request_permissions Tool\n\nThe built-
 /// 组合 sandbox + approval 说明；放在 base instructions 之后作为第二个 system 段。
 #[must_use]
 pub fn permissions_instructions(security: &SecurityProfile, approval: &ApprovalPolicy) -> String {
-    let network_access = if security.network {
-        "enabled"
+    let network_access = if !security.network {
+        "restricted".to_owned()
+    } else if security.network_allow.is_empty() {
+        "enabled".to_owned()
     } else {
-        "restricted"
+        format!(
+            "enabled only for: {} (all traffic goes through the harness proxy)",
+            security.network_allow.join(", ")
+        )
     };
     let sandbox = match security.sandbox {
         SandboxMode::ReadOnly => SANDBOX_READ_ONLY,
         SandboxMode::WorkspaceWrite => SANDBOX_WORKSPACE_WRITE,
         SandboxMode::DangerFullAccess => SANDBOX_DANGER_FULL_ACCESS,
     }
-    .replace("{{ network_access }}", network_access);
+    .replace("{{ network_access }}", &network_access);
     let mut sections = vec![format!("# Sandbox and approvals\n\n{sandbox}")];
     match approval {
         ApprovalPolicy::Never => sections.push(APPROVAL_NEVER.to_owned()),

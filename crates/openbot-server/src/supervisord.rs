@@ -218,10 +218,9 @@ async fn drain_child(client: &Client, config: &SupervisorConfig, child: &mut Chi
 #[cfg(unix)]
 fn send_terminate(child: &mut Child) {
     if let Some(pid) = child.id() {
-        let _ = std::process::Command::new("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .status();
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+        let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
     }
 }
 

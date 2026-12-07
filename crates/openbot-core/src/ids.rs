@@ -1,14 +1,10 @@
 //! 类型化 ID：Session/Turn/Agent 等前缀清晰，禁止裸 String 跨层传递。
-//! 生成算法只保证单进程唯一（时间 + 进程号 + 原子计数），不承担 UUID 语义。
+//! 生成值用 UUIDv7（时间有序、跨进程唯一），对齐 codex 的 `Uuid::now_v7()`。
 //! 外部传入的 id 直接构造，不做格式校验；校验属于协议边缘。
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
@@ -113,12 +109,7 @@ impl fmt::Display for AgentRef {
 }
 
 fn generate_id(prefix: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let counter = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}_{:x}_{nanos:x}_{counter:x}", std::process::id())
+    format!("{prefix}_{}", uuid::Uuid::now_v7().simple())
 }
 
 #[cfg(test)]

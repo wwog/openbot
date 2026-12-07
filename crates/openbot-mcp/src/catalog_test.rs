@@ -5,8 +5,7 @@ use openbot_tools::{ToolContext, ToolRegistry};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::client::{McpClient, McpClientConfig, McpNotification};
-use crate::protocol::MCP_PROTOCOL_VERSION;
+use crate::client::{MCP_PROTOCOL_VERSION, McpClient, McpClientConfig, McpNotification};
 use crate::test_support::{
     empty_object_schema, fake_transport, initialize_result, result_response, tool, tools_capability,
 };
@@ -23,7 +22,7 @@ async fn connected(
             let reply = match method {
                 "initialize" => Some(result_response(
                     &message,
-                    initialize_result(MCP_PROTOCOL_VERSION, capabilities.clone()),
+                    initialize_result(&MCP_PROTOCOL_VERSION.to_string(), capabilities.clone()),
                 )),
                 "tools/list" => Some(result_response(&message, json!({ "tools": tools }))),
                 "tools/call" => on_call(&message),
@@ -88,9 +87,9 @@ async fn maps_raw_tool_to_model_visible_definition() {
 }
 
 #[tokio::test]
-async fn missing_input_schema_defaults_to_empty_object_and_records_issue() {
+async fn empty_input_schema_defaults_to_object_type() {
     let client = connected(
-        json!([{ "name": "ping", "description": "Ping" }]),
+        json!([{ "name": "ping", "description": "Ping", "inputSchema": {} }]),
         tools_capability(),
         echo_call,
     )
@@ -100,20 +99,15 @@ async fn missing_input_schema_defaults_to_empty_object_and_records_issue() {
     assert_eq!(catalog.entries().len(), 1);
     assert_eq!(
         catalog.entries()[0].input_schema,
-        json!({ "type": "object", "properties": {} })
+        json!({ "type": "object" })
     );
-    assert!(
-        catalog
-            .issues()
-            .iter()
-            .any(|issue| issue.tool == "ping" && issue.reason.contains("missing inputSchema"))
-    );
+    assert!(catalog.issues().is_empty());
 }
 
 #[tokio::test]
 async fn non_object_input_schema_is_skipped_with_issue() {
     let client = connected(
-        json!([{ "name": "broken", "inputSchema": ["not", "an", "object"] }]),
+        json!([{ "name": "broken", "inputSchema": { "type": "array" } }]),
         tools_capability(),
         echo_call,
     )
@@ -125,7 +119,7 @@ async fn non_object_input_schema_is_skipped_with_issue() {
         catalog
             .issues()
             .iter()
-            .any(|issue| issue.tool == "broken" && issue.reason.contains("not a JSON object"))
+            .any(|issue| issue.tool == "broken" && issue.reason.contains("is not `object`"))
     );
 }
 
@@ -393,7 +387,7 @@ async fn notifications_are_forwarded_for_catalog_refresh_hooks() {
                 "initialize" => {
                     let _ = handle.incoming.send(result_response(
                         &message,
-                        initialize_result(MCP_PROTOCOL_VERSION, tools_capability()),
+                        initialize_result(&MCP_PROTOCOL_VERSION.to_string(), tools_capability()),
                     ));
                 }
                 "tools/list" => {

@@ -15,7 +15,8 @@ mod unix {
     use std::path::{Component, Path};
 
     fn cstring(value: &std::ffi::OsStr) -> io::Result<CString> {
-        CString::new(value.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "NUL in path"))
+        CString::new(value.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "NUL in path"))
     }
 
     fn openat_dir(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {

@@ -13,7 +13,7 @@ fn command() -> McpServerCommand {
 }
 
 async fn connect() -> Arc<McpClient> {
-    let transport = Arc::new(StdioTransport::spawn(&command()).expect("spawn fake server"));
+    let transport = StdioTransport::spawn(&command()).expect("spawn fake server");
     Arc::new(
         McpClient::connect(transport, McpClientConfig::default())
             .await

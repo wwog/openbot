@@ -303,7 +303,10 @@ async fn cpu_rlimit_terminates_runaway_command() {
     });
     let started = std::time::Instant::now();
     let output = ExecCommandTool::new()
-        .execute(ctx, json!({ "cmd": "while :; do :; done", "yield_time_ms": 10000 }))
+        .execute(
+            ctx,
+            json!({ "cmd": "while :; do :; done", "yield_time_ms": 10000 }),
+        )
         .await
         .expect("run");
     assert!(output.is_error, "{}", output.text_content());

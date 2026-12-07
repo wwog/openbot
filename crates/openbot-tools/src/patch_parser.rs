@@ -35,6 +35,8 @@ pub struct UpdateChunk {
     pub context: Option<String>,
     pub old_lines: Vec<String>,
     pub new_lines: Vec<String>,
+    /// 上下文行在 old/new 中的下标对；应用时保留原始行内容与行尾。
+    pub context_line_indices: Vec<(usize, usize)>,
     pub end_of_file: bool,
 }
 
@@ -173,6 +175,7 @@ fn parse_chunks(
             context,
             old_lines: Vec::new(),
             new_lines: Vec::new(),
+            context_line_indices: Vec::new(),
             end_of_file: false,
         };
         while cursor < lines.len() {
@@ -195,6 +198,9 @@ fn parse_chunks(
             let body = line.get(marker.len_utf8()..).unwrap_or("").to_owned();
             match marker {
                 ' ' => {
+                    chunk
+                        .context_line_indices
+                        .push((chunk.old_lines.len(), chunk.new_lines.len()));
                     chunk.old_lines.push(body.clone());
                     chunk.new_lines.push(body);
                 }

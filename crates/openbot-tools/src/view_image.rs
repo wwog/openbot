@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use base64::Engine;
 use openbot_core::RiskLevel;
 use openbot_model::{ContentPart, ImageContent, ImageSource};
 use serde_json::{Value, json};
@@ -33,11 +34,6 @@ impl Tool for ViewImageTool {
                 "path": {
                     "type": "string",
                     "description": "Local filesystem path to an image file."
-                },
-                "detail": {
-                    "type": "string",
-                    "enum": ["high", "original"],
-                    "description": "Image detail level. Defaults to `high`; use `original` to preserve exact resolution."
                 }
             },
             "required": ["path"],
@@ -73,14 +69,16 @@ impl Tool for ViewImageTool {
                 metadata.len()
             )));
         }
-        let media_type = media_type(&resolved)?;
         let bytes = tokio::fs::read(&resolved)
             .await
             .map_err(|error| ToolError::InvalidArgs(format!("cannot read image: {error}")))?;
+        let media_type = media_type(&resolved, &bytes)?;
         Ok(ToolOutput {
             parts: vec![ContentPart::Image(ImageContent {
                 media_type: media_type.to_owned(),
-                source: ImageSource::Base64(base64_encode(&bytes)),
+                source: ImageSource::Base64(
+                    base64::engine::general_purpose::STANDARD.encode(&bytes),
+                ),
             })],
             is_error: false,
             truncated: false,
@@ -118,7 +116,28 @@ async fn resolve_image_path(ctx: &ToolContext, path: &Path) -> Result<PathBuf, T
     )))
 }
 
-fn media_type(path: &Path) -> Result<&'static str, ToolError> {
+/// 先按 magic bytes 判定，再要求扩展名与真实格式一致；不信任扩展名。
+fn media_type(path: &Path, bytes: &[u8]) -> Result<&'static str, ToolError> {
+    let extension = extension_media_type(path)?;
+    let sniffed = infer::get(bytes)
+        .map(|kind| kind.mime_type())
+        .filter(|mime| mime.starts_with("image/"))
+        .ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "file content is not a recognized image: {}",
+                path.display()
+            ))
+        })?;
+    if sniffed != extension {
+        return Err(ToolError::InvalidArgs(format!(
+            "image content type {sniffed} does not match extension {}",
+            path.display()
+        )));
+    }
+    Ok(extension)
+}
+
+fn extension_media_type(path: &Path) -> Result<&'static str, ToolError> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -136,31 +155,6 @@ fn media_type(path: &Path) -> Result<&'static str, ToolError> {
             path.display()
         ))),
     }
-}
-
-/// 无依赖 base64；只用于图片内联，不追求流式。
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0] as u32;
-        let second = chunk.get(1).copied().unwrap_or(0) as u32;
-        let third = chunk.get(2).copied().unwrap_or(0) as u32;
-        let combined = (first << 16) | (second << 8) | third;
-        output.push(ALPHABET[(combined >> 18) as usize & 0x3f] as char);
-        output.push(ALPHABET[(combined >> 12) as usize & 0x3f] as char);
-        output.push(if chunk.len() > 1 {
-            ALPHABET[(combined >> 6) as usize & 0x3f] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            ALPHABET[combined as usize & 0x3f] as char
-        } else {
-            '='
-        });
-    }
-    output
 }
 
 #[cfg(test)]

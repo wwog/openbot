@@ -11,6 +11,9 @@ openbot-core = { workspace = true }
 openbot-model = { workspace = true }
 openbot-tools = { workspace = true }
 async-trait = { workspace = true }
+# MCP 协议实现全部交给 SDK；这里只保留 OpenBot 的目录/名称/内容适配。
+# 协议适配类依赖 pin 精确版本，不跟随 main。
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

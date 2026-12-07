@@ -10,6 +10,7 @@ mod lifecycle;
 mod messages;
 mod recovery;
 mod reports;
+mod retry;
 mod sampling;
 mod state;
 #[cfg(test)]

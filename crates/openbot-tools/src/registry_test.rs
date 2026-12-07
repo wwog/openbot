@@ -213,3 +213,42 @@ async fn cancellation_wakes_the_tool() {
         .expect_err("cancel");
     assert_eq!(err, ToolError::Cancelled);
 }
+
+struct LongOutputTool;
+
+#[async_trait]
+impl Tool for LongOutputTool {
+    fn name(&self) -> &str {
+        "long"
+    }
+
+    fn description(&self) -> &str {
+        "long output"
+    }
+
+    fn parameters(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn max_output_bytes(&self) -> usize {
+        4
+    }
+
+    async fn execute(&self, _ctx: ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::text("0123456789"))
+    }
+}
+
+#[tokio::test]
+async fn registry_enforces_each_tools_output_budget() {
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(LongOutputTool))
+        .expect("long tool");
+    let output = registry
+        .execute("long", ToolContext::new("/tmp"), json!({}))
+        .await
+        .expect("output");
+    assert!(output.truncated);
+    assert_eq!(output.text_content(), "0123");
+}

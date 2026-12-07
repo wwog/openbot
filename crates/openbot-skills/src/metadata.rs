@@ -1,8 +1,11 @@
 //! SKILL.md frontmatter 解析与元数据校验。
-//! 只解析 `name`/`description`（含引号与简单块标量），不引入 YAML 依赖。
+//! YAML 解析交给 `serde_yaml`（与 codex `skills/src/parser.rs` 同一做法）；
+//! 这里只负责 frontmatter 边界、name 校验与 description 归一化。
 //! 解析失败返回结构化错误；调用方决定跳过并记录 issue，不中断整个索引。
 
 use std::path::PathBuf;
+
+use serde::Deserialize;
 
 /// skill 名称上限，对齐 Agent Skills 约定。
 pub const MAX_NAME_CHARS: usize = 64;
@@ -31,6 +34,8 @@ pub enum SkillParseError {
     MissingFrontmatter,
     #[error("unterminated YAML frontmatter")]
     UnterminatedFrontmatter,
+    #[error("invalid YAML frontmatter: {0}")]
+    InvalidYaml(String),
     #[error("missing field `{0}`")]
     MissingField(&'static str),
     #[error("invalid {field}: {reason}")]
@@ -55,7 +60,9 @@ pub fn parse_skill(contents: &str, fallback_name: &str) -> Result<ParsedSkill, S
         .map(|(index, _)| index)
         .ok_or(SkillParseError::UnterminatedFrontmatter)?;
 
-    let fields = parse_fields(&lines[1..end])?;
+    let frontmatter = lines[1..end].join("\n");
+    let fields: Frontmatter = serde_yaml::from_str(&frontmatter)
+        .map_err(|error| SkillParseError::InvalidYaml(error.to_string()))?;
     let name = fields
         .name
         .map(|name| name.trim().to_owned())
@@ -76,170 +83,13 @@ pub fn parse_skill(contents: &str, fallback_name: &str) -> Result<ParsedSkill, S
     })
 }
 
-#[derive(Default)]
-struct Fields {
+/// 只取顶层 name/description；嵌套 `metadata` 等字段由 serde 忽略。
+#[derive(Debug, Default, Deserialize)]
+struct Frontmatter {
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     description: Option<String>,
-}
-
-fn parse_fields(lines: &[&str]) -> Result<Fields, SkillParseError> {
-    let mut fields = Fields::default();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            index += 1;
-            continue;
-        }
-        // 嵌套 metadata 由 indentation 标识，v1 不消费。
-        if trimmed.len() != line.len() {
-            index += 1;
-            continue;
-        }
-        let Some((key, rest)) = trimmed.split_once(':') else {
-            index += 1;
-            continue;
-        };
-        let key = key.trim();
-        let field = match key {
-            "name" => "name",
-            "description" => "description",
-            _ => {
-                index += 1;
-                continue;
-            }
-        };
-        let (value, consumed) = parse_scalar(rest.trim_start(), &lines[index + 1..], field)?;
-        match field {
-            "name" => fields.name = Some(value),
-            "description" => fields.description = Some(value),
-            _ => {}
-        }
-        index += 1 + consumed;
-    }
-    Ok(fields)
-}
-
-/// 返回 (值, 消费的后续行数)。只支持单行/引号/`|`/`>`，覆盖 SKILL.md 常见写法。
-fn parse_scalar(
-    raw: &str,
-    following: &[&str],
-    field: &'static str,
-) -> Result<(String, usize), SkillParseError> {
-    let raw = raw.trim_end();
-    if raw.starts_with('|') || raw.starts_with('>') {
-        let folded = raw.starts_with('>');
-        let mut collected = Vec::new();
-        for line in following {
-            if line.trim().is_empty() {
-                collected.push("");
-                continue;
-            }
-            let indent = line.len() - line.trim_start().len();
-            if indent == 0 {
-                break;
-            }
-            collected.push(*line);
-        }
-        let min_indent = collected
-            .iter()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| line.len() - line.trim_start().len())
-            .min()
-            .unwrap_or(0);
-        let parts = collected
-            .iter()
-            .map(|line| {
-                if line.trim().is_empty() {
-                    String::new()
-                } else {
-                    line.chars()
-                        .skip(min_indent)
-                        .collect::<String>()
-                        .trim_end()
-                        .to_owned()
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut value = if folded {
-            let mut folded_text = String::new();
-            for part in parts {
-                if part.is_empty() {
-                    folded_text.push('\n');
-                } else {
-                    if !folded_text.is_empty() && !folded_text.ends_with('\n') {
-                        folded_text.push(' ');
-                    }
-                    folded_text.push_str(&part);
-                }
-            }
-            folded_text
-        } else {
-            parts.join("\n")
-        };
-        value = value.trim().to_owned();
-        return Ok((value, collected.len()));
-    }
-    if let Some(rest) = raw.strip_prefix('"') {
-        return parse_double_quoted(rest, field).map(|value| (value, 0));
-    }
-    if let Some(rest) = raw.strip_prefix('\'') {
-        return parse_single_quoted(rest, field).map(|value| (value, 0));
-    }
-    Ok((strip_inline_comment(raw).trim().to_owned(), 0))
-}
-
-fn parse_double_quoted(raw: &str, field: &'static str) -> Result<String, SkillParseError> {
-    let mut value = String::new();
-    let mut escaped = false;
-    for character in raw.chars() {
-        if escaped {
-            value.push(match character {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '"' => '"',
-                '\\' => '\\',
-                other => other,
-            });
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '"' => return Ok(value),
-            other => value.push(other),
-        }
-    }
-    Err(invalid(field, "unterminated double-quoted string"))
-}
-
-fn parse_single_quoted(raw: &str, field: &'static str) -> Result<String, SkillParseError> {
-    let mut value = String::new();
-    let mut chars = raw.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character == '\'' {
-            if chars.peek() == Some(&'\'') {
-                chars.next();
-                value.push('\'');
-                continue;
-            }
-            return Ok(value);
-        }
-        value.push(character);
-    }
-    Err(invalid(field, "unterminated single-quoted string"))
-}
-
-fn strip_inline_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'#' && (index == 0 || bytes[index - 1].is_ascii_whitespace()) {
-            return &raw[..index];
-        }
-    }
-    raw
 }
 
 fn validate_name(name: &str) -> Result<(), SkillParseError> {

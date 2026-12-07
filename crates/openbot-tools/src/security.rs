@@ -23,19 +23,23 @@ const MACOS_BASE_POLICY: &str = r#"(version 1)
     (vnode-type CHARACTER-DEVICE)))
 (allow sysctl-read
   (sysctl-name "hw.activecpu")
+  (sysctl-name "hw.busfrequency_compat")
   (sysctl-name "hw.byteorder")
+  (sysctl-name "hw.cacheconfig")
   (sysctl-name "hw.cachelinesize_compat")
   (sysctl-name "hw.cpufamily")
   (sysctl-name "hw.cputype")
   (sysctl-name "hw.l1dcachesize_compat")
   (sysctl-name "hw.l1icachesize_compat")
   (sysctl-name "hw.l2cachesize_compat")
+  (sysctl-name "hw.l3cachesize_compat")
   (sysctl-name "hw.logicalcpu")
   (sysctl-name "hw.logicalcpu_max")
   (sysctl-name "hw.machine")
   (sysctl-name "hw.model")
   (sysctl-name "hw.memsize")
   (sysctl-name "hw.ncpu")
+  (sysctl-name "hw.nperflevels")
   (sysctl-name "hw.packages")
   (sysctl-name "hw.pagesize")
   (sysctl-name "hw.pagesize_compat")
@@ -53,6 +57,7 @@ const MACOS_BASE_POLICY: &str = r#"(version 1)
   (sysctl-name "kern.osproductversion")
   (sysctl-name "kern.osrelease")
   (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osvariant_status")
   (sysctl-name "kern.osversion")
   (sysctl-name "kern.secure_kernel")
   (sysctl-name "kern.sysv.semmns")
@@ -70,6 +75,11 @@ const MACOS_BASE_POLICY: &str = r#"(version 1)
 (allow iokit-open (iokit-registry-entry-class "RootDomainUserClient"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
 (allow ipc-posix-sem)
+; PyTorch/libomp 在 macOS 上注册 OpenMP runtime 需要共享内存。
+(allow ipc-posix-shm-read-data
+  ipc-posix-shm-write-create
+  ipc-posix-shm-write-unlink
+  (ipc-posix-name-regex #"^/__KMP_REGISTERED_LIB_[0-9]+$"))
 (allow mach-lookup (global-name "com.apple.PowerManagement.control"))
 (allow pseudo-tty)
 (allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
@@ -94,7 +104,8 @@ const MACOS_NETWORK_SERVICES: &str = r#"(allow system-socket
     (global-name "com.apple.trustd.agent")
     (global-name "com.apple.SystemConfiguration.DNSConfiguration")
     (global-name "com.apple.SystemConfiguration.configd"))
-(allow mach-lookup (global-name "com.apple.TrustEvaluationAgent"))"#;
+(allow mach-lookup (global-name "com.apple.TrustEvaluationAgent"))
+(allow sysctl-read (sysctl-name-regex #"^net.routetable"))"#;
 
 /// 凭据目录默认不可读；与 codex 的 unreadable roots 保持同一意图。
 const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".config/gh", ".netrc"];
@@ -224,13 +235,7 @@ fn sandbox_wrap(
                 SandboxMode::ReadOnly => Vec::new(),
                 _ => writable_roots(cwd, security),
             };
-            platform_wrap(
-                argv,
-                cwd,
-                &writable,
-                network,
-                &security.unreadable_globs,
-            )
+            platform_wrap(argv, cwd, &writable, network, &security.unreadable_globs)
         }
     }
 }
@@ -384,6 +389,7 @@ fn platform_wrap(
         "--proc".to_owned(),
         "/proc".to_owned(),
         "--unshare-ipc".to_owned(),
+        "--unshare-user".to_owned(),
         "--unshare-uts".to_owned(),
         "--unshare-pid".to_owned(),
         "--cap-drop".to_owned(),
@@ -426,8 +432,10 @@ fn sbpl_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// 把常见 glob 转成 seatbelt 正则；只支持 `*`、`**`、`?` 和 `~`。
-/// 非绝对路径按“任意目录下的该名字”处理。
+/// 把 git 风格 glob 转成 seatbelt 正则。
+/// 移植自 codex-rs/sandboxing/src/seatbelt.rs 的 `seatbelt_regex_for_glob`：
+/// `*`/`?` 不跨目录、`**/` 可吞零或多级、支持字符类/brace/反斜杠转义；
+/// 字面路径额外匹配子树（deny 目录时连内容一起拒绝）。
 #[cfg(target_os = "macos")]
 fn glob_to_regex(glob: &str) -> Option<String> {
     let mut pattern = glob.trim().to_owned();
@@ -438,32 +446,111 @@ fn glob_to_regex(glob: &str) -> Option<String> {
         let home = std::env::var("HOME").ok()?;
         pattern = format!("{home}/{rest}");
     }
-    let absolute = pattern.starts_with('/');
-    let mut regex = String::new();
-    if absolute {
-        regex.push('^');
-    } else if pattern.starts_with("**/") {
-        regex.push_str(".*/");
-        pattern = pattern[3..].to_owned();
-    } else {
-        regex.push_str(".*/");
+    // 相对路径按“任意目录下的该名字”处理；`**/` 允许零级，含 cwd 自身。
+    if !pattern.starts_with('/') && !pattern.starts_with("**/") {
+        pattern = format!("**/{pattern}");
     }
-    let mut chars = pattern.chars().peekable();
-    while let Some(character) = chars.next() {
-        match character {
-            '*' if chars.peek() == Some(&'*') => {
-                chars.next();
-                regex.push_str(".*");
+    seatbelt_regex_for_glob(&pattern)
+}
+
+#[cfg(target_os = "macos")]
+fn seatbelt_regex_for_glob(pattern: &str) -> Option<String> {
+    use std::collections::VecDeque;
+
+    if pattern.is_empty() {
+        return None;
+    }
+
+    let mut regex = String::from("^");
+    let mut chars = pattern.chars().collect::<VecDeque<_>>();
+    let mut saw_glob = false;
+    let mut alternate_depth = 0;
+
+    while let Some(ch) = chars.pop_front() {
+        match ch {
+            '*' => {
+                saw_glob = true;
+                if chars.front() == Some(&'*') {
+                    chars.pop_front();
+                    if chars.front() == Some(&'/') {
+                        chars.pop_front();
+                        regex.push_str("(.*/)?");
+                    } else {
+                        regex.push_str(".*");
+                    }
+                } else {
+                    regex.push_str("[^/]*");
+                }
             }
-            '*' => regex.push_str("[^/]*"),
-            '?' => regex.push_str("[^/]"),
-            '/' => regex.push('/'),
-            _ if "\\.+()[]{}^$|".contains(character) => {
-                regex.push('\\');
-                regex.push(character);
+            '?' => {
+                saw_glob = true;
+                regex.push_str("[^/]");
             }
-            _ => regex.push(character),
+            '\\' => {
+                if let Some(escaped) = chars.pop_front() {
+                    regex.push_str(&regex_lite::escape(&escaped.to_string()));
+                } else {
+                    regex.push_str("\\\\");
+                }
+            }
+            '{' => {
+                saw_glob = true;
+                alternate_depth += 1;
+                regex.push('(');
+            }
+            '}' if alternate_depth > 0 => {
+                alternate_depth -= 1;
+                regex.push(')');
+            }
+            ',' if alternate_depth > 0 => regex.push('|'),
+            '[' => {
+                saw_glob = true;
+                let mut class = Vec::new();
+                let mut closed = false;
+                while let Some(class_ch) = chars.pop_front() {
+                    if class_ch == ']' {
+                        closed = true;
+                        break;
+                    }
+                    class.push(class_ch);
+                }
+                if !closed {
+                    regex.push_str("\\[");
+                    for class_ch in class.into_iter().rev() {
+                        chars.push_front(class_ch);
+                    }
+                    continue;
+                }
+                regex.push('[');
+                let mut class_chars = class.into_iter();
+                if let Some(first) = class_chars.next() {
+                    match first {
+                        '!' => regex.push('^'),
+                        '^' => regex.push_str("\\^"),
+                        _ => regex.push(first),
+                    }
+                }
+                for class_ch in class_chars {
+                    match class_ch {
+                        '\\' => regex.push_str("\\\\"),
+                        _ => regex.push(class_ch),
+                    }
+                }
+                regex.push(']');
+            }
+            ']' => {
+                saw_glob = true;
+                regex.push_str("\\]");
+            }
+            _ => regex.push_str(&regex_lite::escape(&ch.to_string())),
         }
+    }
+
+    for _ in 0..alternate_depth {
+        regex.push(')');
+    }
+    if !saw_glob {
+        regex.push_str("(/.*)?");
     }
     regex.push('$');
     Some(regex)

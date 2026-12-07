@@ -109,6 +109,8 @@ impl Tool for ExecCommandTool {
                     "type": "string",
                     "description": "User-facing approval question for `require_escalated`; omit otherwise."
                 },
+                // codex 的 on_request prompt 会让模型提供该字段；保留 schema 以避免提示词与工具
+                // 契约冲突。OpenBot 当前审批不持久化可复用规则，字段只出现在审批参数里。
                 "prefix_rule": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -254,8 +256,8 @@ impl Tool for ExecCommandTool {
         let outcome = exec_session::wait_for_output(&session, yield_ms, ctx.cancel.clone()).await?;
         match outcome {
             WaitOutcome::Exited(status) => {
-                // 进程退出时 reader task 可能还没被调度；给一次短窗口再取输出。
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                // 进程退出后 reader 可能还在排空管道；等它们结束，最多 100ms。
+                session.drain_readers(Duration::from_millis(100)).await;
                 let (output, truncated, _) = session.take_output();
                 Ok(render_result(RunResult {
                     output,
@@ -403,7 +405,7 @@ impl Tool for WriteStdinTool {
             .clamp(MIN_YIELD_MS, max_yield);
         let outcome = exec_session::wait_for_output(&session, yield_ms, ctx.cancel.clone()).await?;
         if matches!(outcome, WaitOutcome::Exited(_)) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            session.drain_readers(Duration::from_millis(100)).await;
         }
         let (output, truncated, total_bytes) = session.take_output();
         match outcome {

@@ -184,9 +184,12 @@ impl TurnWorker {
     }
 
     async fn retry_wait(&self, attempt: u32, error: &ModelError) -> bool {
-        let base = self.config.retry_base_ms.max(1);
-        let shift = attempt.saturating_sub(1).min(5);
-        let delay_ms = base.saturating_mul(1_u64 << shift).min(5_000);
+        let delay = super::retry::retry_after_or_backoff(
+            attempt,
+            self.config.retry_base_ms,
+            error.retry_after,
+        );
+        let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
         self.bus
             .publish_ephemeral(openbot_core::EphemeralEvent::ModelRetrying {
                 session_id: self.session_id.clone(),
@@ -197,7 +200,7 @@ impl TurnWorker {
             });
         tokio::select! {
             () = self.cancel.cancelled() => false,
-            () = tokio::time::sleep(Duration::from_millis(delay_ms)) => true,
+            () = tokio::time::sleep(delay) => true,
         }
     }
 

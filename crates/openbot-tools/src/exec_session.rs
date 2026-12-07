@@ -3,21 +3,22 @@
 //! session_id 以调用方 scope 为命名空间，跨会话不可猜中/不可续接。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 use tokio::process::Child;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
+use crate::head_tail::HeadTailBuffer;
 use crate::tool::ToolError;
 
 const MAX_SESSIONS: usize = 64;
 
 /// 进程输出缓冲；pending 只保存尚未返回给模型的增量。
 struct OutputBuffer {
-    pending: String,
+    pending: HeadTailBuffer,
     total_bytes: u64,
     truncated: bool,
 }
@@ -31,7 +32,8 @@ pub(crate) struct ExecSession {
     pub(crate) stdin: AsyncMutex<Option<SessionStdin>>,
     output: Mutex<OutputBuffer>,
     started: Instant,
-    max_bytes: usize,
+    readers: AtomicUsize,
+    drained: Notify,
     /// 会话存活期间必须保持代理；Drop 时自动取消。
     _network: Option<crate::net_proxy::NetworkProxy>,
 }
@@ -48,19 +50,32 @@ impl ExecSession {
             child: Mutex::new(child),
             stdin: AsyncMutex::new(stdin),
             output: Mutex::new(OutputBuffer {
-                pending: String::new(),
+                pending: HeadTailBuffer::new(max_bytes),
                 total_bytes: 0,
                 truncated: false,
             }),
             started: Instant::now(),
-            max_bytes,
+            readers: AtomicUsize::new(0),
+            drained: Notify::new(),
             _network: network,
         }
     }
 
+    /// 等待 stdout/stderr reader 退出；进程退出后最多等 `grace`，避免固定 sleep。
+    pub(crate) async fn drain_readers(&self, grace: Duration) {
+        if self.readers.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let notified = self.drained.notified();
+        if self.readers.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let _ = tokio::time::timeout(grace, notified).await;
+    }
+
     pub(crate) fn take_output(&self) -> (String, bool, u64) {
         let mut output = self.output.lock().expect("output buffer poisoned");
-        let text = std::mem::take(&mut output.pending);
+        let text = output.pending.take();
         (text, output.truncated, output.total_bytes)
     }
 
@@ -173,46 +188,72 @@ pub(crate) fn spawn_reader<R>(mut reader: R, session: Arc<ExecSession>, is_stder
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    session.readers.fetch_add(1, Ordering::AcqRel);
     tokio::spawn(async move {
         let mut buffer = [0_u8; 8 * 1024];
+        let mut pending = Vec::new();
         let mut at_line_start = true;
         loop {
             let read = match reader.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => read,
             };
-            let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            pending.extend_from_slice(&buffer[..read]);
+            let text = take_valid_utf8(&mut pending);
             let mut output = session.output.lock().expect("output buffer poisoned");
             output.total_bytes = output
                 .total_bytes
                 .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
             if is_stderr && at_line_start {
-                push_bounded(&mut output, "[stderr]\n", session.max_bytes);
+                push_bounded(&mut output, "[stderr]\n");
             }
-            at_line_start = text.ends_with('\n');
-            push_bounded(&mut output, &text, session.max_bytes);
+            if !text.is_empty() {
+                at_line_start = text.ends_with('\n');
+            }
+            push_bounded(&mut output, &text);
+        }
+        if session.readers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            session.drained.notify_waiters();
         }
     });
 }
 
-fn push_bounded(output: &mut OutputBuffer, text: &str, max_bytes: usize) {
-    if output.pending.len() + text.len() > max_bytes {
-        let remaining = max_bytes.saturating_sub(output.pending.len());
-        let (prefix, _) = crate::tool::truncate_utf8(text, remaining);
-        output.pending.push_str(&prefix);
-        output.truncated = true;
-        return;
+/// 只交付完整 UTF-8；跨 read 边界的不完整多字节序列留到下一轮。
+fn take_valid_utf8(pending: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(pending) {
+        Ok(text) => {
+            let text = text.to_owned();
+            pending.clear();
+            text
+        }
+        Err(error) => {
+            let valid_up_to = error.valid_up_to();
+            let text = String::from_utf8_lossy(&pending[..valid_up_to]).into_owned();
+            pending.drain(..valid_up_to);
+            text
+        }
     }
+}
+
+fn push_bounded(output: &mut OutputBuffer, text: &str) {
     output.pending.push_str(text);
+    if output.pending.omitted_bytes() > 0 {
+        output.truncated = true;
+    }
 }
 
 fn prune_sessions(sessions: &mut HashMap<String, Arc<ExecSession>>) {
     if sessions.len() < MAX_SESSIONS {
         return;
     }
-    let mut ids = sessions.keys().cloned().collect::<Vec<_>>();
+    let mut ids = sessions
+        .iter()
+        .map(|(id, session)| (session.started, id.clone()))
+        .collect::<Vec<_>>();
     ids.sort();
-    for id in ids.into_iter().take(sessions.len() - MAX_SESSIONS + 1) {
+    ids.truncate(sessions.len() - MAX_SESSIONS + 1);
+    let victims = ids.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+    for id in victims {
         if let Some(session) = sessions.remove(&id) {
             kill_tree(&session);
         }

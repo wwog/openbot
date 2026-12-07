@@ -788,14 +788,15 @@ EventEnvelope {
 | 能力 | macOS（seatbelt） | Linux（bwrap） | 状态 |
 |---|---|---|---|
 | 文件写 allowlist | `subpath` + writable root 锚点保护 | 只读 / + `--bind` | 已实现 |
-| 文件读 | 全盘可读，敏感目录 deny | `--ro-bind / /` | 粗粒度 |
-| 网络 | 默认 deny；enabled 时全开 | `--unshare-net` | 无域名白名单/代理 |
-| 进程退出清理 | `kill_on_drop` 只杀直接子进程 | `--die-with-parent` | 孙进程可能残留 |
-| CPU/内存/进程数限额 | 无 | 无 | 未实现 |
-| in-process 工具 | apply_patch 只做路径规范化；无 OS 沙箱 | 同左 | 依赖路径检查 |
+| 文件读 | 全盘可读 + `unreadable_globs` deny + 敏感目录 deny | `--ro-bind / /` | macOS 可配 glob；Linux 粗粒度 |
+| 网络 | 默认 deny；allowlist 非空时只放行本机代理端口 | 默认 `--unshare-net`；allowlist fail closed | macOS 已实现域名 allowlist |
+| 进程退出清理 | `setsid` + 进程组 `kill(-pgid)` + Drop 兜底 | `--die-with-parent` + `--unshare-pid` | 已实现 |
+| CPU/内存/进程数限额 | `RLIMIT_CPU/AS/NPROC` | 同左 | 已实现（0 = 不限） |
+| in-process 工具 | apply_patch 用 `openat + O_NOFOLLOW` 逐级打开 | 同左 | 消除 check-then-write symlink 竞态 |
+| PTY | `posix_openpt` + `TIOCSCTTY`，真实 PTY | 同左 | 已实现 |
 | Windows | 未实现 | — | fail closed |
 | Unix socket allowlist | 无 | 无 | 未实现 |
-| env scrub | 白名单 PATH/HOME/LANG/TERM/USER/SHELL/TMPDIR | 同左 | 已实现 |
+| env scrub | 白名单 PATH/HOME/LANG/TERM/USER/LOGNAME/SHELL/TMPDIR | 同左 | 已实现 |
 
 ### 11.3 审批
 
@@ -1393,15 +1394,16 @@ enum ModelErrorKind {
 |---|---|
 | `tools::ToolSpec`（Function/Namespace/Freeform/ToolSearch/WebSearch） | `openbot-model::ToolDefinition` 同构；adapter 不支持时显式降级 |
 | `core/tools/handlers/shell_spec.rs`（exec_command/write_stdin） | `openbot-tools::exec_command`：同一参数名、默认 yield、session_id 续接 |
-| `apply-patch` Freeform + Lark grammar + JSON fallback | `openbot-tools::apply_patch`：codex 语法、顺序应用、`A/M/D` 输出 |
+| `apply-patch` Freeform + Lark grammar + JSON fallback | `openbot-tools::apply_patch`：codex 语法、`seek_sequence` 宽容匹配、`text_file` 行尾保留、顺序应用 |
 | `core/tools/handlers/{plan,view_image,request_user_input,permissions}` | `openbot-tools::{plan,view_image,user_input,permissions}` |
-| `core/tools/handlers/multi_agents*` + `agent/registry` depth | `openbot-tools::multi_agent` + `openbot-actors::subagent::ActorToolHost`；`max_spawn_depth` |
-| `sandboxing/seatbelt*`、`linux-sandbox` | `openbot-tools::security`：macOS seatbelt、Linux bwrap；网络默认 restricted |
+| `core/tools/handlers/multi_agents*` + `agent/registry` depth | `openbot-tools::multi_agent` + `openbot-actors::subagent::ActorToolHost`；`spawn_agent` 必填 `task_name`，`max_spawn_depth` |
+| `sandboxing/seatbelt*`、`linux-sandbox` | `openbot-tools::security`：macOS seatbelt（与 codex `.sbpl` 同步）、Linux bwrap；网络默认 restricted |
 | `protocol/src/prompts/base_instructions/default.md` | `openbot-server/src/prompts/codex_default.md`（逐字） |
 | `prompts/templates/permissions/*` | `openbot-server/src/prompt.rs` 组合 sandbox/approval 文本 |
 | `code-mode` + `v8-poc` | `openbot-js` boa，接口对齐 |
-| `rmcp-client` | `openbot-mcp` |
-| `skills` | `openbot-skills` |
+| `rmcp-client` | `openbot-mcp`：rmcp 负责协议/传输，crate 只留目录、名称映射、risk 与内容转换 |
+| `skills` | `openbot-skills`：serde_yaml frontmatter 解析对齐 codex parser |
+| A2A（codex 无对应） | `openbot-a2a`：`a2a-lf` 提供 v1 wire/错误码，crate 只做 session/turn 投影 |
 | `protocol/app-server` | 不作为 v1 依赖；可选 adapter 不属于 v1 |
 | `rollout/trace` | durable event log |
 
@@ -1420,6 +1422,12 @@ enum ModelErrorKind {
   事件/schema 版本。UI 只在审批卡多一个文本框。
 - `update_plan` 校验并记录计划，但暂不投影到独立 UI 面板。
 - Linux 沙箱依赖系统 `bwrap`；缺失时 fail closed，需显式 `danger_full_access` 才能运行命令。
+- `exec_command` 暴露 codex 同款 `sandbox_permissions`/`additional_permissions`/`justification`/
+  `prefix_rule`，但 `prefix_rule` 只进入审批参数，不持久化为可复用规则（提示词与 schema 保持
+  codex 形状，行为差异显式记录）。
+- A2A 只实现 v1 wire；v0.3 的 `taskId` 仅作为 `GetTask/CancelTask` 的入参别名保留。
+- `view_image` 用 magic bytes 校验格式并与扩展名比对，但不解码/resize/sanitize；
+  因此 `detail` 参数已从 schema 移除，而不是接受后忽略。
 
 ---
 

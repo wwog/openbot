@@ -34,6 +34,10 @@ Passing `fork_turns="none"` starts the subagent without parent context; `fork_tu
         json!({
             "type": "object",
             "properties": {
+                "task_name": {
+                    "type": "string",
+                    "description": "Task name for the new agent. Use lowercase letters, digits, and underscores."
+                },
                 "message": {
                     "type": "string",
                     "description": "Initial plain-text task for the new agent."
@@ -48,7 +52,7 @@ Passing `fork_turns="none"` starts the subagent without parent context; `fork_tu
                     "description": "Agent type override for the new agent. Omit to inherit the parent agent type."
                 }
             },
-            "required": ["message"],
+            "required": ["task_name", "message"],
             "additionalProperties": false
         })
     }
@@ -83,16 +87,21 @@ Passing `fork_turns="none"` starts the subagent without parent context; `fork_tu
             return Err(host_unavailable("spawn_agent"));
         };
         let task_name = args
-            .get("agent_type")
+            .get("task_name")
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map_or_else(
-                || format!("agent_{}", now_nanos() % 1_000_000),
-                |agent_type| format!("agent_{}_{}", sanitize(agent_type), now_nanos() % 1000),
-            );
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ToolError::InvalidArgs("task_name is required".into()))?;
+        if !task_name.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        }) {
+            return Err(ToolError::InvalidArgs(
+                "task_name must match [a-z0-9_]".into(),
+            ));
+        }
         let spawned = host
             .spawn_agent(SpawnAgentRequest {
-                task_name: task_name.clone(),
+                task_name: task_name.to_owned(),
                 message: message.to_owned(),
                 fork_turns,
             })
@@ -303,19 +312,6 @@ fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, ToolError> 
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| ToolError::InvalidArgs(format!("{field} is required")))
-}
-
-fn sanitize(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn now_nanos() -> u128 {

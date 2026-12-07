@@ -1,21 +1,21 @@
 //! A2A 流式：durable Event → TaskStatusUpdateEvent/Task，SSE id=seq。
+//! wire 类型来自官方 `a2a-lf`；这里只做事件投影。
 //! 先按 from_seq 回放 SessionLog，再切 EventBus；lagged 时断开由 Last-Event-ID 重连。
 //! 不转发 token delta；artifact 只在终态 Task 中给出。
 
+use std::collections::HashMap;
 use std::pin::Pin;
 
+use a2a::errors::error_code;
+use a2a::event::{StreamResponse, TaskStatusUpdateEvent};
+use a2a::jsonrpc::{JsonRpcError, JsonRpcId, JsonRpcResponse};
+use a2a::types::{Message, Part, Role, TaskState, TaskStatus};
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
 use openbot_core::{ApprovalDecision, EventEnvelope, EventPayload, SessionStreamEvent, TurnId};
 use serde_json::Value;
 
-use crate::jsonrpc::{JsonRpcError, JsonRpcResponse, codes};
 use crate::store::TaskRecord;
-use crate::task::{
-    A2aMessage, A2aPart, A2aStreamResult, PendingApproval, TaskState, TaskStatus,
-    TaskStatusUpdateEvent,
-};
-use crate::util::rfc3339_from_ms;
 
 use super::status::DerivedTask;
 use super::{A2aError, A2aService, GetTaskParams, SendMessageParams};
@@ -37,10 +37,11 @@ impl A2aService {
         &self,
         params: SendMessageParams,
         from_seq: u64,
-        rpc_id: Value,
+        rpc_id: JsonRpcId,
     ) -> Result<TaskFrameStream, A2aError> {
         let task = self.send_message(params).await?;
-        self.subscribe_frames(&task.id, from_seq, rpc_id).await
+        self.subscribe_frames(&TurnId::from_string(task.id), from_seq, rpc_id)
+            .await
     }
 
     /// SubscribeToTask：按 from_seq 回放 durable 事件，再核实况。
@@ -48,7 +49,7 @@ impl A2aService {
         &self,
         task_id: &TurnId,
         from_seq: u64,
-        rpc_id: Value,
+        rpc_id: JsonRpcId,
     ) -> Result<TaskFrameStream, A2aError> {
         let record = self
             .tasks
@@ -151,7 +152,7 @@ impl A2aService {
         &self,
         method: &str,
         params: Option<Value>,
-        rpc_id: Value,
+        rpc_id: JsonRpcId,
         from_seq: u64,
     ) -> Result<TaskFrameStream, A2aError> {
         match method {
@@ -171,7 +172,7 @@ impl A2aService {
                     .await
             }
             _ => Err(A2aError::new(
-                codes::METHOD_NOT_FOUND,
+                error_code::METHOD_NOT_FOUND,
                 format!("method {method} is not a streaming method"),
             )),
         }
@@ -181,7 +182,7 @@ impl A2aService {
         &self,
         record: &TaskRecord,
         event: &EventEnvelope,
-        rpc_id: &Value,
+        rpc_id: &JsonRpcId,
     ) -> Option<(TaskStreamFrame, bool)> {
         let terminal = event.payload.is_terminal();
         let (derived, status_text) = match &event.payload {
@@ -203,13 +204,15 @@ impl A2aService {
             } => {
                 let mut derived =
                     DerivedTask::terminal(TaskState::InputRequired, None, None, false, event.ts_ms);
-                derived.pending_approvals.push(PendingApproval {
-                    approval_id: approval_id.clone(),
-                    tool_name: tool_name.clone(),
-                    summary: summary.clone(),
-                    risk: *risk,
-                    deadline_ms: *deadline_ms,
-                });
+                derived
+                    .pending_approvals
+                    .push(super::status::PendingApproval {
+                        approval_id: approval_id.clone(),
+                        tool_name: tool_name.clone(),
+                        summary: summary.clone(),
+                        risk: *risk,
+                        deadline_ms: *deadline_ms,
+                    });
                 (derived, Some(format!("等待审批：{tool_name} {summary}")))
             }
             EventPayload::ApprovalResolved { decision, .. } => (
@@ -274,42 +277,33 @@ impl A2aService {
             _ => return None,
         };
 
-        let response = if terminal {
+        let result = if terminal {
             let task = self.build_task(record, &derived);
-            JsonRpcResponse::ok(
-                rpc_id.clone(),
-                serde_json::to_value(A2aStreamResult::Task(task)).ok()?,
-            )
+            serde_json::to_value(StreamResponse::Task(task)).ok()?
         } else {
             let status = TaskStatus {
                 state: derived.state,
-                timestamp: Some(rfc3339_from_ms(derived.updated_at_ms)),
+                timestamp: super::status::timestamp_ms(derived.updated_at_ms),
                 message: status_text.map(|text| {
-                    let mut message = status_message(record, text, event.seq);
-                    if !derived.pending_approvals.is_empty() {
-                        message.metadata = Some(serde_json::json!({
-                            "pendingApprovals": derived.pending_approvals
-                        }));
-                    }
-                    message
+                    let pending = (!derived.pending_approvals.is_empty())
+                        .then(|| serde_json::to_value(&derived.pending_approvals).ok())
+                        .flatten();
+                    status_message(record, text, event.seq, pending)
                 }),
             };
-            let update = TaskStatusUpdateEvent::new(
-                record.task_id.clone(),
-                record.context_id.clone(),
+            let update = TaskStatusUpdateEvent {
+                task_id: record.task_id.to_string(),
+                context_id: record.context_id.to_string(),
                 status,
-                false,
-            );
-            JsonRpcResponse::ok(
-                rpc_id.clone(),
-                serde_json::to_value(A2aStreamResult::Status(update)).ok()?,
-            )
+                metadata: None,
+            };
+            serde_json::to_value(StreamResponse::StatusUpdate(update)).ok()?
         };
         Some((
             TaskStreamFrame {
                 seq: event.seq,
                 event: "a2a",
-                response,
+                response: JsonRpcResponse::success(rpc_id.clone(), result),
             },
             terminal,
         ))
@@ -340,7 +334,7 @@ pub fn to_sse(frame: TaskStreamFrame) -> Event {
 struct LiveState {
     rx: tokio::sync::broadcast::Receiver<SessionStreamEvent>,
     record: TaskRecord,
-    rpc_id: Value,
+    rpc_id: JsonRpcId,
     last_seq: u64,
     done: bool,
 }
@@ -349,23 +343,31 @@ fn lagged_frame(state: &LiveState) -> TaskStreamFrame {
     TaskStreamFrame {
         seq: state.last_seq,
         event: "lagged",
-        response: JsonRpcResponse::err(
+        response: JsonRpcResponse::error(
             state.rpc_id.clone(),
-            JsonRpcError::new(
-                codes::INTERNAL_ERROR,
-                "stream lagged; reconnect with Last-Event-ID",
-            ),
+            JsonRpcError {
+                code: error_code::INTERNAL_ERROR,
+                message: "stream lagged; reconnect with Last-Event-ID".to_owned(),
+                data: None,
+            },
         ),
     }
 }
 
-fn status_message(record: &TaskRecord, text: String, seq: u64) -> A2aMessage {
-    A2aMessage {
-        role: "agent".to_owned(),
-        parts: vec![A2aPart::text(text)],
+fn status_message(record: &TaskRecord, text: String, seq: u64, metadata: Option<Value>) -> Message {
+    let metadata = match metadata {
+        Some(Value::Object(map)) => Some(map.into_iter().collect::<HashMap<_, _>>()),
+        Some(other) => Some(HashMap::from([("pendingApprovals".to_owned(), other)])),
+        None => None,
+    };
+    Message {
         message_id: format!("{}:status:{seq}", record.task_id),
-        context_id: Some(record.context_id.clone()),
-        task_id: Some(record.task_id.clone()),
-        metadata: None,
+        context_id: Some(record.context_id.to_string()),
+        task_id: Some(record.task_id.to_string()),
+        role: Role::Agent,
+        parts: vec![Part::text(text)],
+        metadata,
+        extensions: None,
+        reference_task_ids: None,
     }
 }
