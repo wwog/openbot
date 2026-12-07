@@ -58,9 +58,10 @@ is_editor_helper() {
 }
 
 # 汇总所有锁文件上仍被打开的 PID，输出逗号分隔串（带首尾逗号），便于去重判断。
+# 调用前 locks 保证非空（脚本前面已提前退出），因此可以直接展开。
 holders_csv() {
   local lock pid out=""
-  for lock in ${locks[@]+"${locks[@]}"}; do
+  for lock in "${locks[@]}"; do
     while IFS= read -r pid; do
       [[ -n "$pid" ]] || continue
       case ",$out," in
@@ -73,12 +74,13 @@ holders_csv() {
 }
 
 # SIGTERM 后最多等 3 秒；进程仍是活体（zombie 不算，fd 已关闭）就交给调用方 SIGKILL。
+# 调用前 pids 保证非空。
 wait_gone() {
   local pids i alive p
   pids=("$@")
   for i in 1 2 3 4 5 6 7 8 9 10; do
     alive=0
-    for p in ${pids[@]+"${pids[@]}"}; do
+    for p in "${pids[@]}"; do
       if kill -0 "$p" 2>/dev/null; then
         alive=1
       fi
@@ -196,7 +198,7 @@ for lock in "${locks[@]}"; do
     etime=$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ') || etime=""
     tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ') || tty=""
     cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null) || cmd=""
-    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1) || cwd=""
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1) || true
     [[ -n "$cwd" ]] || cwd="(未知)"
 
     has_tty=0
@@ -355,7 +357,8 @@ if [[ -n "$still_other" ]]; then
   exit 1
 fi
 if [[ -n "$still_new" ]]; then
-  echo "✔ 目标进程已清理；编辑器随即重启了新的后台任务（PID ${still_new%,}），通常几秒内结束。"
+  echo "✔ 目标进程已清理；检测到终止后新打开的锁使用者（PID ${still_new%,}），通常是编辑器重启的后台任务。"
+  echo "  若终端构建仍被长时间阻塞，再运行一次本脚本。"
   exit 0
 fi
 
