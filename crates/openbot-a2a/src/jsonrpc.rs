@@ -15,6 +15,8 @@ pub mod codes {
     pub const TASK_NOT_FOUND: i64 = -32001;
     pub const SESSION_NOT_FOUND: i64 = -32002;
     pub const TASK_REJECTED: i64 = -32003;
+    pub const AUTH_REQUIRED: i64 = -32010;
+    pub const RATE_LIMITED: i64 = -32011;
 }
 
 /// JSON-RPC 请求。

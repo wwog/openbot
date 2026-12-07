@@ -67,6 +67,58 @@ async fn file_store_survives_restart_and_message_id_is_idempotent() {
 }
 
 #[tokio::test]
+async fn link_message_extends_task_lookup_idempotently() {
+    let store = MemoryTaskStore::new();
+    let (task, _) = store.insert(record()).await.expect("insert");
+    store
+        .link_message(&task.task_id, &ClientMsgId::from_string("msg_continue"))
+        .await
+        .expect("link");
+    let linked = store
+        .get_by_message(&ClientMsgId::from_string("msg_continue"))
+        .await
+        .expect("lookup")
+        .expect("linked");
+    assert_eq!(linked.task_id, task.task_id);
+
+    store
+        .link_message(&task.task_id, &ClientMsgId::from_string("msg_continue"))
+        .await
+        .expect("idempotent link");
+    let err = store
+        .link_message(
+            &TurnId::from_string("turn_missing"),
+            &ClientMsgId::from_string("msg_continue"),
+        )
+        .await
+        .expect_err("missing task");
+    assert!(matches!(err, TaskStoreError::NotFound(_)));
+}
+
+#[tokio::test]
+async fn file_store_links_continuation_messages_across_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let store = FileTaskStore::new(dir.path());
+        let (task, _) = store.insert(record()).await.expect("insert");
+        store
+            .link_message(
+                &task.task_id,
+                &ClientMsgId::from_string("msg_continue_file"),
+            )
+            .await
+            .expect("link");
+    }
+    let reopened = FileTaskStore::new(dir.path());
+    let linked = reopened
+        .get_by_message(&ClientMsgId::from_string("msg_continue_file"))
+        .await
+        .expect("lookup")
+        .expect("linked");
+    assert_eq!(linked.task_id.as_str(), "turn_1");
+}
+
+#[tokio::test]
 async fn unsafe_task_id_is_rejected() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = FileTaskStore::new(dir.path());

@@ -593,6 +593,11 @@ fn map_supervisor(error: SupervisorError) -> ApiError {
         SupervisorError::Record(message) | SupervisorError::Log(message) => {
             ApiError::internal(message)
         }
+        SupervisorError::NodeNotConfigured(node) => ApiError::bad_request(
+            format!("节点 {node} 未注册"),
+            "检查 OPENBOT_REMOTE_NODES / RegisterNode 配置后重试",
+        ),
+        SupervisorError::Node(message) => ApiError::unavailable(message),
         SupervisorError::Internal(message) => ApiError::internal(message),
     }
 }

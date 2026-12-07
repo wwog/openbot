@@ -77,8 +77,10 @@ M0 + M1 + M2 + M3 + M4 + M5 已落地：
 | A2A Agent Card golden | `openbot-a2a/src/card_test.rs` | 通过 |
 | A2A Send/Get + messageId 幂等 | `openbot-a2a/src/service_test.rs::send_get_task_and_message_id_idempotency` | 通过 |
 | A2A Cancel / INPUT_REQUIRED | `service_test.rs::cancel_task_maps_to_canceled`、`approval_maps_to_input_required_and_resumes` | 通过 |
+| A2A 审批续接 / taskId 续接 | `service_test.rs::approval_input_required_continues_same_task_via_task_id`、`routes_test.rs::approval_continuation_over_http_reuses_same_task` | 通过 |
 | A2A TaskStore 文件重启幂等 | `openbot-a2a/src/store_test.rs` | 通过 |
 | A2A HTTP Card/JSON-RPC | `openbot-a2a/src/routes_test.rs`、`server/tests/e2e.rs::a2a_http_card_send_get_and_idempotency` | 通过 |
+| A2A Bearer 鉴权 / 限流 | `routes_test.rs::bearer_auth...`、`rate_limit_returns_429...`、`server/tests/a2a_auth_e2e.rs` | 通过 |
 | A2A SSE 流式/Last-Event-ID | `service_test.rs::streaming_frames...`、`routes_test.rs::streaming_sse...`、`server/tests/e2e.rs::a2a_streaming...` | 通过 |
 | Drain（active/queued/拒绝新输入） | `supervisor_test.rs::drain_cancels_active_turn...` | 通过 |
 | kill -9 恢复（半条/in-flight） | `supervisor_recovery_test.rs::kill9_partial_tail...` | 通过 |
@@ -135,16 +137,20 @@ M2 已知边界（不阻塞 M3）：
 - `SendMessage` 幂等：重复 messageId 返回同一 task，不重复 enqueue。
 - `GetTask` 从 SessionLog 投影状态；`CancelTask` 取消对应 turn 后返回终态。
 - 状态映射：Submitted/Working/InputRequired/Completed/Canceled/Failed；Completed 返回 final artifact。
-- Agent Card：JSONRPC、streaming=true、skills、supportedInterfaces。
-- HTTP：`GET /.well-known/agent-card.json`、`POST /a2a`。
+- Agent Card：JSONRPC、streaming=true、skills、supportedInterfaces；可选 Bearer securityScheme。
+- HTTP：`GET /.well-known/agent-card.json`（公开）、`POST /a2a`（Bearer + 固定窗口限流）。
+- A2A 边缘：缺/错 token 返回 401 + `WWW-Authenticate`；超限返回 429 + `Retry-After`；
+  限流按 Bearer token（无鉴权时 anonymous）分桶，Card 不占桶。
 - `SendStreamingMessage` / `SubscribeToTask`：durable Event → status-update/Task 帧，SSE `id=seq`，
   `Last-Event-ID` 从 SessionLog 回放后续事件；lagged 时断开由客户端重连。
 - token delta 不进入 A2A 流；artifact 只在终态 Task 中返回。
+- INPUT_REQUIRED 的 Task 与流式 status.message 都暴露 `metadata.pendingApprovals`；续接
+  `SendMessage.message.taskId` 携带 `metadata.approvals` resolve 同一 task/turn，不新建 turn；
+  续接 messageId 幂等。
 
 M3 已知边界（不阻塞 M4）：
 
-- A2A 侧审批续接（客户端如何 resolve INPUT_REQUIRED）、`message.taskId` continuation 未做。
-- Agent Card 鉴权/securitySchemes、限流、push notifications 未做。
+- push notifications 未做；鉴权只有单 Bearer token，未做多租户/scope。
 - `TaskStore` 是每 task JSON + message 索引文件；未接 SQLite。
 - 流式帧只投影状态边界，不转发 assistant delta。
 

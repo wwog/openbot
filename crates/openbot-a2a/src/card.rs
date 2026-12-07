@@ -1,9 +1,12 @@
 //! A2A Agent Card：静态能力与入口声明。
-//! M3 只声明 JSONRPC、非流式；skills 由 Agent 定义配置。
-//! 不包含密钥；securitySchemes 为空表示部署层另行鉴权。
+//! 声明 JSONRPC/streaming 与可选 Bearer security scheme；不包含密钥。
+//! securitySchemes 为空表示部署层未启用 A2A 鉴权。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Agent Card 中 Bearer scheme 的固定名称。
+pub const BEARER_SCHEME: &str = "bearerAuth";
 
 /// Agent Card 顶层。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +95,20 @@ impl AgentCard {
             security_schemes: json!({}),
             security: Vec::new(),
         }
+    }
+
+    /// 声明 Bearer 鉴权；调用方必须同时用 `A2aEdgeConfig` 启用校验。
+    #[must_use]
+    pub fn with_bearer_auth(mut self) -> Self {
+        self.security_schemes = json!({
+            BEARER_SCHEME: {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "opaque"
+            }
+        });
+        self.security = vec![json!({ BEARER_SCHEME: [] })];
+        self
     }
 }
 

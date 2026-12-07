@@ -277,6 +277,7 @@
         $('send').disabled = true;
       }
     } catch (error) {
+      $('details-open').disabled = true;
       status(`加载失败：${error.message}`, 'error');
       return;
     }
@@ -447,6 +448,7 @@
         status('会话已归档（只读）');
         $('send').disabled = true;
         $('cancel').disabled = true;
+        loadSessions();
         break;
       default:
         break;

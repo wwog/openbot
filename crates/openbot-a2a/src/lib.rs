@@ -3,6 +3,7 @@
 //! 内部一致性仍由 Supervisor/SessionActor/SessionLog 决定。
 
 mod card;
+mod edge;
 mod jsonrpc;
 mod routes;
 mod service;
@@ -13,14 +14,15 @@ mod util;
 #[cfg(test)]
 mod test_support;
 
-pub use card::{AgentCapabilities, AgentCard, AgentInterface, AgentSkill};
+pub use card::{AgentCapabilities, AgentCard, AgentInterface, AgentSkill, BEARER_SCHEME};
+pub use edge::{A2aEdgeConfig, RateLimitConfig};
 pub use jsonrpc::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, codes};
-pub use routes::router;
+pub use routes::{router, router_with_config};
 pub use service::{A2aError, A2aService, GetTaskParams, SendMessageParams};
 pub use store::{
     FileTaskStore, MemoryTaskStore, SharedTaskStore, TaskRecord, TaskStore, TaskStoreError,
 };
 pub use task::{
-    A2aMessage, A2aPart, A2aStreamResult, A2aTask, Artifact, TaskState, TaskStatus,
-    TaskStatusUpdateEvent,
+    A2aMessage, A2aPart, A2aStreamResult, A2aTask, Artifact, PendingApproval, TaskState,
+    TaskStatus, TaskStatusUpdateEvent,
 };

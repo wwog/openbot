@@ -2,7 +2,7 @@
 //! 字段名按 A2A wire 形式（camelCase），状态用 kebab-case。
 //! 不包含 OpenBot 内部 turn 状态机；映射在 service.rs。
 
-use openbot_core::{SessionId, TurnId};
+use openbot_core::{ApprovalId, RiskLevel, SessionId, TurnId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -157,6 +157,17 @@ impl TaskStatusUpdateEvent {
             final_update,
         }
     }
+}
+
+/// INPUT_REQUIRED 时暴露的待决审批；客户端用它构造续接消息。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub approval_id: ApprovalId,
+    pub tool_name: String,
+    pub summary: String,
+    pub risk: RiskLevel,
+    pub deadline_ms: u64,
 }
 
 /// 流式 union：中间态是 status-update，终态直接返回完整 Task（含 artifacts）。

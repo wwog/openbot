@@ -12,7 +12,8 @@ use serde_json::Value;
 use crate::jsonrpc::{JsonRpcError, JsonRpcResponse, codes};
 use crate::store::TaskRecord;
 use crate::task::{
-    A2aMessage, A2aPart, A2aStreamResult, TaskState, TaskStatus, TaskStatusUpdateEvent,
+    A2aMessage, A2aPart, A2aStreamResult, PendingApproval, TaskState, TaskStatus,
+    TaskStatusUpdateEvent,
 };
 use crate::util::rfc3339_from_ms;
 
@@ -193,11 +194,24 @@ impl A2aService {
                 None,
             ),
             EventPayload::ApprovalRequested {
-                tool_name, summary, ..
-            } => (
-                DerivedTask::terminal(TaskState::InputRequired, None, None, false, event.ts_ms),
-                Some(format!("等待审批：{tool_name} {summary}")),
-            ),
+                approval_id,
+                tool_name,
+                summary,
+                risk,
+                deadline_ms,
+                ..
+            } => {
+                let mut derived =
+                    DerivedTask::terminal(TaskState::InputRequired, None, None, false, event.ts_ms);
+                derived.pending_approvals.push(PendingApproval {
+                    approval_id: approval_id.clone(),
+                    tool_name: tool_name.clone(),
+                    summary: summary.clone(),
+                    risk: *risk,
+                    deadline_ms: *deadline_ms,
+                });
+                (derived, Some(format!("等待审批：{tool_name} {summary}")))
+            }
             EventPayload::ApprovalResolved { decision, .. } => (
                 DerivedTask::terminal(TaskState::Working, None, None, false, event.ts_ms),
                 Some(match decision {
@@ -270,7 +284,15 @@ impl A2aService {
             let status = TaskStatus {
                 state: derived.state,
                 timestamp: Some(rfc3339_from_ms(derived.updated_at_ms)),
-                message: status_text.map(|text| status_message(record, text, event.seq)),
+                message: status_text.map(|text| {
+                    let mut message = status_message(record, text, event.seq);
+                    if !derived.pending_approvals.is_empty() {
+                        message.metadata = Some(serde_json::json!({
+                            "pendingApprovals": derived.pending_approvals
+                        }));
+                    }
+                    message
+                }),
             };
             let update = TaskStatusUpdateEvent::new(
                 record.task_id.clone(),

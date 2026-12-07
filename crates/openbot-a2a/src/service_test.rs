@@ -1,6 +1,8 @@
-use crate::task::A2aPart;
+use crate::task::{A2aPart, A2aStreamResult};
+use futures_util::StreamExt;
 use openbot_core::{ApprovalDecision, ApprovalPolicy, EventPayload};
 use openbot_testkit::fake_model::{FakeExchange, response_with_text, response_with_tool_calls};
+use serde_json::json;
 
 use super::*;
 use crate::task::TaskState;
@@ -9,6 +11,25 @@ use crate::test_support::{fixture, poll_state};
 fn send_params(message_id: &str, text: &str) -> SendMessageParams {
     SendMessageParams {
         message: A2aMessage::user(message_id, text),
+        configuration: None,
+        metadata: None,
+    }
+}
+
+fn continuation(
+    task: &A2aTask,
+    message_id: &str,
+    approval_id: &str,
+    decision: &str,
+) -> SendMessageParams {
+    let mut message = A2aMessage::user(message_id, "approve");
+    message.context_id = Some(task.context_id.clone());
+    message.task_id = Some(task.id.clone());
+    message.metadata = Some(json!({
+        "approvals": [{ "approvalId": approval_id, "decision": decision }]
+    }));
+    SendMessageParams {
+        message,
         configuration: None,
         metadata: None,
     }
@@ -140,6 +161,255 @@ async fn approval_maps_to_input_required_and_resumes() {
         completed.artifacts[0].parts,
         vec![A2aPart::text("approved a2a")]
     );
+}
+
+#[tokio::test]
+async fn approval_input_required_continues_same_task_via_task_id() {
+    let call = openbot_model::ModelToolCall {
+        id: "call_cont".to_owned(),
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"printf continued"}"#.to_owned(),
+    };
+    let fixture = fixture(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![call])),
+            FakeExchange::completed(response_with_text("continued via a2a")),
+        ],
+        ApprovalPolicy::Always,
+        vec!["shell"],
+    )
+    .await;
+    let task = fixture
+        .service
+        .send_message(send_params("msg_continue", "run shell"))
+        .await
+        .expect("send");
+    let waiting = poll_state(&fixture, &task, TaskState::InputRequired).await;
+
+    let pending = waiting.metadata.as_ref().expect("metadata")["pendingApprovals"]
+        .as_array()
+        .expect("pending approvals");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["toolName"], "shell");
+    assert_eq!(pending[0]["risk"], "low");
+    let approval_id = pending[0]["approvalId"].as_str().expect("approval id");
+
+    let params = continuation(&task, "msg_continue_approve", approval_id, "approve");
+    let continued = fixture
+        .service
+        .send_message(params.clone())
+        .await
+        .expect("continue");
+    assert_eq!(continued.id, task.id);
+    assert!(matches!(
+        continued.status.state,
+        TaskState::Working | TaskState::Completed
+    ));
+
+    let completed = poll_state(&fixture, &task, TaskState::Completed).await;
+    assert_eq!(
+        completed.artifacts[0].parts,
+        vec![A2aPart::text("continued via a2a")]
+    );
+    assert_eq!(fixture.model.requests().len(), 2);
+    let events = fixture.log.read_all(&task.context_id).await.expect("log");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.payload, EventPayload::UserInput { .. }))
+            .count(),
+        1,
+        "continuation must not enqueue a second user input"
+    );
+    let linked = fixture
+        .service
+        .tasks()
+        .get_by_message(&openbot_core::ClientMsgId::from_string(
+            "msg_continue_approve",
+        ))
+        .await
+        .expect("link lookup")
+        .expect("linked");
+    assert_eq!(linked.task_id, task.id);
+
+    // 重试同一个续接 messageId 必须幂等，不重复 resolve/推进 turn。
+    let again = fixture
+        .service
+        .send_message(params)
+        .await
+        .expect("idempotent continuation");
+    assert_eq!(again.id, task.id);
+    assert_eq!(fixture.model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn streaming_input_required_includes_pending_approval_metadata() {
+    let call = openbot_model::ModelToolCall {
+        id: "call_stream_approval".to_owned(),
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"printf stream"}"#.to_owned(),
+    };
+    let fixture = fixture(
+        vec![FakeExchange::completed(response_with_tool_calls(vec![
+            call,
+        ]))],
+        ApprovalPolicy::Always,
+        vec!["shell"],
+    )
+    .await;
+    let task = fixture
+        .service
+        .send_message(send_params("msg_stream_approval", "run shell"))
+        .await
+        .expect("send");
+    let mut frames = fixture
+        .service
+        .subscribe_frames(&task.id, 0, json!("stream"))
+        .await
+        .expect("stream");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, frames.next())
+            .await
+            .expect("frame timeout")
+            .expect("frame");
+        let result: A2aStreamResult =
+            serde_json::from_value(frame.response.result.expect("result")).expect("stream result");
+        let A2aStreamResult::Status(update) = result else {
+            continue;
+        };
+        if update.status.state != TaskState::InputRequired {
+            continue;
+        }
+        let pending = &update
+            .status
+            .message
+            .as_ref()
+            .expect("message")
+            .metadata
+            .as_ref()
+            .expect("metadata")["pendingApprovals"];
+        assert_eq!(pending[0]["toolName"], "shell");
+        assert!(pending[0]["approvalId"].is_string());
+        break;
+    }
+}
+
+#[tokio::test]
+async fn continuation_rejects_unknown_approval_and_context_mismatch() {
+    let call = openbot_model::ModelToolCall {
+        id: "call_guard".to_owned(),
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"printf guard"}"#.to_owned(),
+    };
+    let fixture = fixture(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![call])),
+            FakeExchange::completed(response_with_text("unused")),
+        ],
+        ApprovalPolicy::Always,
+        vec!["shell"],
+    )
+    .await;
+    let task = fixture
+        .service
+        .send_message(send_params("msg_guard", "run shell"))
+        .await
+        .expect("send");
+    let waiting = poll_state(&fixture, &task, TaskState::InputRequired).await;
+    let approval_id =
+        waiting.metadata.as_ref().expect("metadata")["pendingApprovals"][0]["approvalId"]
+            .as_str()
+            .expect("approval id")
+            .to_owned();
+
+    let unknown = continuation(&task, "msg_unknown_approval", "appr_missing", "approve");
+    let error = fixture
+        .service
+        .send_message(unknown)
+        .await
+        .expect_err("unknown approval");
+    assert_eq!(error.code, codes::INVALID_PARAMS);
+
+    let mut wrong_context = continuation(&task, "msg_wrong_context", &approval_id, "approve");
+    wrong_context.message.context_id = Some(SessionId::from_string("sess_other"));
+    let error = fixture
+        .service
+        .send_message(wrong_context)
+        .await
+        .expect_err("wrong context");
+    assert_eq!(error.code, codes::INVALID_PARAMS);
+
+    let still_waiting = fixture.service.get_task(&task.id).await.expect("get");
+    assert_eq!(still_waiting.status.state, TaskState::InputRequired);
+}
+
+#[tokio::test]
+async fn continuation_after_terminal_task_is_rejected() {
+    let fixture = fixture(
+        vec![FakeExchange::completed(response_with_text("done"))],
+        ApprovalPolicy::Never,
+        Vec::new(),
+    )
+    .await;
+    let task = fixture
+        .service
+        .send_message(send_params("msg_terminal", "hello"))
+        .await
+        .expect("send");
+    let completed = poll_state(&fixture, &task, TaskState::Completed).await;
+
+    let mut message = A2aMessage::user("msg_after_terminal", "again");
+    message.task_id = Some(task.id.clone());
+    message.metadata = Some(json!({ "approvals": [] }));
+    let error = fixture
+        .service
+        .send_message(SendMessageParams {
+            message,
+            configuration: None,
+            metadata: None,
+        })
+        .await
+        .expect_err("terminal continuation");
+    assert_eq!(error.code, codes::TASK_REJECTED);
+    assert_eq!(completed.id, task.id);
+}
+
+#[tokio::test]
+async fn continuation_requires_approval_metadata() {
+    let call = openbot_model::ModelToolCall {
+        id: "call_missing_meta".to_owned(),
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"printf x"}"#.to_owned(),
+    };
+    let fixture = fixture(
+        vec![FakeExchange::completed(response_with_tool_calls(vec![
+            call,
+        ]))],
+        ApprovalPolicy::Always,
+        vec!["shell"],
+    )
+    .await;
+    let task = fixture
+        .service
+        .send_message(send_params("msg_missing_meta", "run shell"))
+        .await
+        .expect("send");
+    poll_state(&fixture, &task, TaskState::InputRequired).await;
+
+    let mut message = A2aMessage::user("msg_continue_no_meta", "approve");
+    message.task_id = Some(task.id.clone());
+    let error = fixture
+        .service
+        .send_message(SendMessageParams {
+            message,
+            configuration: None,
+            metadata: None,
+        })
+        .await
+        .expect_err("missing metadata");
+    assert_eq!(error.code, codes::INVALID_PARAMS);
 }
 
 #[tokio::test]

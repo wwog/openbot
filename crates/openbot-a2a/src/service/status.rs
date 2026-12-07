@@ -2,13 +2,11 @@
 //! 与 service.rs 同属 A2aService；单独拆文件控制模块大小。
 //! 不负责 enqueue/cancel 或 TaskStore 写入。
 
-use std::collections::HashSet;
-
-use openbot_core::{ApprovalId, EventPayload};
+use openbot_core::EventPayload;
 use serde_json::json;
 
 use crate::store::TaskRecord;
-use crate::task::{A2aMessage, A2aPart, A2aTask, Artifact, TaskState, TaskStatus};
+use crate::task::{A2aMessage, A2aPart, A2aTask, Artifact, PendingApproval, TaskState, TaskStatus};
 use crate::util::rfc3339_from_ms;
 
 use super::{A2aError, A2aService};
@@ -21,7 +19,6 @@ impl A2aService {
             .await
             .map_err(|error| A2aError::internal(format!("read session log: {error}")))?;
         let mut derived = DerivedTask::submitted(record.created_at_ms);
-        let mut pending = HashSet::<ApprovalId>::new();
         for event in events {
             if event.turn_id.as_ref() != Some(&record.task_id) {
                 continue;
@@ -34,13 +31,23 @@ impl A2aService {
                     approval_id,
                     tool_name,
                     summary,
+                    risk,
+                    deadline_ms,
                     ..
                 } => {
-                    pending.insert(approval_id);
+                    derived.pending_approvals.push(PendingApproval {
+                        approval_id,
+                        tool_name: tool_name.clone(),
+                        summary: summary.clone(),
+                        risk,
+                        deadline_ms,
+                    });
                     derived.status_text = Some(format!("等待审批：{tool_name} {summary}"));
                 }
                 EventPayload::ApprovalResolved { approval_id, .. } => {
-                    pending.remove(&approval_id);
+                    derived
+                        .pending_approvals
+                        .retain(|pending| pending.approval_id != approval_id);
                 }
                 EventPayload::TurnCompleted { final_text, .. } => {
                     derived.state = TaskState::Completed;
@@ -75,7 +82,7 @@ impl A2aService {
                 break;
             }
         }
-        if !derived.state.is_terminal() && !pending.is_empty() {
+        if !derived.state.is_terminal() && !derived.pending_approvals.is_empty() {
             derived.state = TaskState::InputRequired;
         }
         Ok(derived)
@@ -113,6 +120,10 @@ impl A2aService {
         if derived.retryable {
             metadata["retryable"] = json!(true);
         }
+        if !derived.pending_approvals.is_empty() {
+            metadata["pendingApprovals"] =
+                serde_json::to_value(&derived.pending_approvals).unwrap_or_else(|_| json!([]));
+        }
         A2aTask {
             kind: Some("task".to_owned()),
             id: record.task_id.clone(),
@@ -135,6 +146,7 @@ pub(super) struct DerivedTask {
     pub(super) final_text: Option<String>,
     pub(super) retryable: bool,
     pub(super) updated_at_ms: u64,
+    pub(super) pending_approvals: Vec<PendingApproval>,
 }
 
 impl DerivedTask {
@@ -145,6 +157,7 @@ impl DerivedTask {
             final_text: None,
             retryable: false,
             updated_at_ms: at_ms,
+            pending_approvals: Vec::new(),
         }
     }
 
@@ -161,6 +174,7 @@ impl DerivedTask {
             final_text,
             retryable,
             updated_at_ms,
+            pending_approvals: Vec::new(),
         }
     }
 }

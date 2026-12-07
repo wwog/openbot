@@ -44,6 +44,11 @@ pub struct ServerConfig {
     pub mock_mode: String,
     /// 可选 admin token；设置后 /admin/* 需要 Bearer。
     pub admin_token: Option<String>,
+    /// 可选 A2A Bearer token；设置后 /a2a 需要 Authorization。
+    pub a2a_token: Option<String>,
+    /// A2A 固定窗口请求上限；0 表示不限流。
+    pub a2a_rate_limit: u32,
+    pub a2a_rate_window_ms: u64,
     /// kameo remote 的节点 id；注册名 `node/{node_id}`。
     pub node_id: String,
     /// 可选 kameo remote listen multiaddr；未设置则不起 remote swarm。
@@ -97,6 +102,14 @@ impl ServerConfig {
                 "must be greater than zero".to_owned(),
             ));
         }
+        let a2a_rate_limit = env_u32("OPENBOT_A2A_RATE_LIMIT", 120)?;
+        let a2a_rate_window_ms = env_u64("OPENBOT_A2A_RATE_WINDOW_MS", 60_000)?;
+        if a2a_rate_limit > 0 && a2a_rate_window_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "OPENBOT_A2A_RATE_WINDOW_MS",
+                "must be greater than zero when rate limiting is enabled".to_owned(),
+            ));
+        }
 
         Ok(Self {
             bind,
@@ -130,6 +143,11 @@ impl ServerConfig {
             admin_token: std::env::var("OPENBOT_ADMIN_TOKEN")
                 .ok()
                 .filter(|token| !token.trim().is_empty()),
+            a2a_token: std::env::var("OPENBOT_A2A_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty()),
+            a2a_rate_limit,
+            a2a_rate_window_ms,
             node_id: env_or("OPENBOT_NODE_ID", "local"),
             remote_listen: std::env::var("OPENBOT_REMOTE_LISTEN")
                 .ok()

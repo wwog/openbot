@@ -90,6 +90,7 @@ async fn start_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>)
         SupervisorBots::default(),
         None,
         A2aConfig {
+            edge: openbot_a2a::A2aEdgeConfig::default(),
             tasks: Arc::new(MemoryTaskStore::new()),
             card: AgentCard::new(
                 "OpenBot",
@@ -160,9 +161,9 @@ async fn browser_ui_covers_session_list_stream_approval_and_details() {
         .wait_for_elements("[data-testid=session-item]")
         .expect("session list");
     assert_eq!(sessions.len(), 1, "created session must appear in the list");
-
-    tab.wait_for_element("[data-testid=message-input]")
-        .expect("message input");
+    // 会话列表先于 selectSession 渲染；等详情按钮解禁，确保 sessionId 已设置。
+    tab.wait_for_element("[data-testid=details-button]:not([disabled])")
+        .expect("session selected");
     tab.evaluate(
         "const i=document.querySelector('[data-testid=message-input]'); i.value='use shell'; i.dispatchEvent(new Event('input',{bubbles:true}));",
         false,
@@ -201,7 +202,7 @@ async fn browser_ui_covers_session_list_stream_approval_and_details() {
     )
     .expect("open details");
     let details = tab
-        .wait_for_element("[data-testid=session-details]")
+        .wait_for_element("[data-testid=session-details][open]")
         .expect("details dialog");
     let details_text = details.get_inner_text().expect("details text");
     assert!(details_text.contains("coder"), "details: {details_text}");

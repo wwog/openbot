@@ -10,7 +10,7 @@ use kameo::actor::{Actor, ActorRef, Spawn};
 use kameo::message::{Context, Message};
 use kameo::reply::{DelegatedReply, ReplySender};
 use openbot_core::{
-    AgentRef, AgentSpec, BotId, BotSpec, BotSpecError, CancelReason, Clock, ConversationId,
+    AgentRef, AgentSpec, BotId, BotSpec, BotSpecError, CancelReason, Clock, ConversationId, NodeId,
     SessionId, SessionRecord, SessionSpec, SessionStatus,
 };
 use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
@@ -27,6 +27,7 @@ use crate::bot::{
     BotActor, BotActorConfig, BotBus, BotInit, BotServiceError, BotServices, BotSession,
 };
 use crate::bus::EventBus;
+use crate::node::NodePeer;
 use crate::session::{
     ArchiveRequest, CancelRequest, DrainRequest, QueryRequest, RecoveredSession, SessionActor,
     SessionConfig, SessionInit, recover,
@@ -92,6 +93,9 @@ pub struct SessionInfo {
     pub status: SessionStatus,
     pub cwd: std::path::PathBuf,
     pub created_at_ms: u64,
+    /// 远端 placement 的目标节点；本地 session 为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
 }
 
 /// Supervisor 错误；网关映射 404/409/500。
@@ -111,6 +115,10 @@ pub enum SupervisorError {
     Bot(BotSpecError),
     #[error("bot {0} is not registered")]
     BotNotRegistered(BotId),
+    #[error("node {0} is not registered for placement")]
+    NodeNotConfigured(NodeId),
+    #[error("remote node error: {0}")]
+    Node(String),
     #[error("internal supervisor error: {0}")]
     Internal(String),
 }
@@ -218,6 +226,9 @@ pub struct SupervisorActor {
     infos: HashMap<SessionId, SessionInfo>,
     client_keys: HashMap<String, SessionId>,
     pending_ensures: HashMap<String, Vec<ReplySender<EnsureSessionReply>>>,
+    pending_remote: HashMap<String, Vec<ReplySender<EnsureSessionReply>>>,
+    /// 显式注册的远端 placement 节点。
+    nodes: HashMap<NodeId, Arc<dyn NodePeer>>,
     draining: bool,
     bot_specs: HashMap<BotId, Arc<BotSpec>>,
     bots: HashMap<ConversationId, ActorRef<BotActor>>,
@@ -254,6 +265,8 @@ impl Actor for SupervisorActor {
             infos: HashMap::new(),
             client_keys: HashMap::new(),
             pending_ensures: HashMap::new(),
+            pending_remote: HashMap::new(),
+            nodes: HashMap::new(),
             draining: false,
             bot_specs: HashMap::new(),
             bots: HashMap::new(),
@@ -533,6 +546,9 @@ impl Message<ArchiveSession> for SupervisorActor {
         msg: ArchiveSession,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        if self.archive_remote_session(&msg.session_id) {
+            return;
+        }
         let Some(actor) = self.sessions.remove(&msg.session_id) else {
             return;
         };
@@ -749,6 +765,7 @@ async fn create_session(
         status,
         cwd: spec.cwd.clone(),
         created_at_ms: deps.clock.now_ms(),
+        node: None,
     };
     let record = SessionRecord {
         id: session_id.clone(),
@@ -772,6 +789,11 @@ async fn create_session(
     });
     Ok((info, actor))
 }
+
+#[path = "supervisor_placement.rs"]
+mod placement;
+
+pub use placement::{EnsureSessionOnNode, RegisterNode};
 
 #[cfg(test)]
 #[path = "supervisor_test.rs"]

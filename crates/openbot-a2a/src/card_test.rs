@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn agent_card_declares_bearer_security_when_enabled() {
+    let card = AgentCard::new(
+        "OpenBot",
+        "OpenBot coding agent",
+        "http://127.0.0.1:8787/a2a",
+        "0.1.0",
+    )
+    .with_bearer_auth();
+    let value = serde_json::to_value(card).expect("card");
+    assert_eq!(
+        value["securitySchemes"],
+        json!({
+            "bearerAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "opaque"
+            }
+        })
+    );
+    assert_eq!(value["security"], json!([{ "bearerAuth": [] }]));
+}
+
+#[test]
 fn agent_card_is_golden() {
     let card = AgentCard::new(
         "OpenBot",

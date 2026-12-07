@@ -111,6 +111,7 @@ async fn start(
         bots,
         None,
         A2aConfig {
+            edge: openbot_a2a::A2aEdgeConfig::default(),
             tasks: Arc::new(MemoryTaskStore::new()),
             card: AgentCard::new(
                 "OpenBot",

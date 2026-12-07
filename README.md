@@ -33,9 +33,12 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
 - `openbot-memory`：带 scope/provenance 的长期事实；recall 关键词 + 时间排序，Bot 路由自动召回，
   `emit_decision.remember` 写入 provenance。
-- `openbot-a2a`：Agent Card、JSON-RPC `SendMessage/GetTask/CancelTask`、TaskStore
-  的 task↔turn/session/message 映射与 messageId 幂等；`SendStreamingMessage/SubscribeToTask`
-  走 SSE，`id=seq`、`Last-Event-ID` 断线回放；HTTP `/.well-known/agent-card.json` + `POST /a2a`。
+- `openbot-a2a`：Agent Card（可选 Bearer securityScheme）、JSON-RPC `SendMessage/GetTask/CancelTask`、
+  TaskStore 的 task↔turn/session/message 映射与 messageId 幂等；`SendStreamingMessage/SubscribeToTask`
+  走 SSE，`id=seq`、`Last-Event-ID` 断线回放；HTTP `/.well-known/agent-card.json` + `POST /a2a`；
+  `/a2a` 支持 Bearer 鉴权与固定窗口限流（429 + Retry-After）。
+  INPUT_REQUIRED 暴露 `metadata.pendingApprovals`；带 `message.taskId` 的 SendMessage
+  可通过 `metadata.approvals` resolve 并继续同一 task/turn。
 - 恢复与 drain：drain 拒绝新输入、取消队列、到期取消 active、flush 后 ack；kill -9 后尾部半条截断、
   in-flight turn 置 Interrupted；事件 schema v2 写入门禁，v1 日志读取时 upcast 后 replay。
 - `openbot-supervisord`：监督 server 子进程、健康检查、异常退出重启、PID 文件、SIGHUP drain+重启、
@@ -79,6 +82,9 @@ OPENBOT_MAX_TOOL_CALLS=100
 OPENBOT_MAX_TOKENS=8192
 OPENBOT_DRAIN_TIMEOUT_MS=5000
 OPENBOT_ADMIN_TOKEN=                      # 设置后 /admin/* 需要 Bearer
+OPENBOT_A2A_TOKEN=                        # 设置后 /a2a 需要 Bearer；Agent Card 声明 scheme
+OPENBOT_A2A_RATE_LIMIT=120                # 每窗口请求数；0 关闭
+OPENBOT_A2A_RATE_WINDOW_MS=60000
 OPENBOT_MOCK_MODE=echo                    # provider=mock 时：echo | hang
 OPENBOT_NODE_ID=local
 OPENBOT_REMOTE_LISTEN=                    # 例如 /ip4/127.0.0.1/tcp/0
@@ -154,6 +160,28 @@ POST   /admin/drain                                  drain（Bearer token 可选
 GET    /admin/status                                 drain/版本状态
 ```
 
+A2A INPUT_REQUIRED 续接示例（同一 taskId，不新建 turn）：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "continue",
+  "method": "SendMessage",
+  "params": {
+    "message": {
+      "role": "user",
+      "parts": [{ "kind": "text", "text": "approve" }],
+      "messageId": "msg_approve_1",
+      "taskId": "turn_...",
+      "contextId": "sess_...",
+      "metadata": {
+        "approvals": [{ "approvalId": "appr_...", "decision": "approve" }]
+      }
+    }
+  }
+}
+```
+
 外部监督：
 
 ```bash
@@ -195,5 +223,5 @@ docs/
 M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
 仍是边界；M6 已完成 MCP/skills/code mode 接线与 UI 最小切片（Bot 专用聊天、MCP/skills 管理页、
 artifact/reasoning 展开、多会话并发视图等 UI 扩展待做；skills 热更新、per-session MCP 隔离、
-code mode 逐工具审批未做）；A2A 侧审批续接/task continuation/Agent Card 鉴权未做。
+code mode 逐工具审批未做）；A2A push notifications 未做。
 memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。

@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use kameo::actor::{ActorRef, Spawn};
-use openbot_a2a::{A2aService, AgentCard, FileTaskStore, SharedTaskStore};
+use openbot_a2a::{
+    A2aEdgeConfig, A2aService, AgentCard, FileTaskStore, RateLimitConfig, SharedTaskStore,
+    router_with_config,
+};
 use openbot_actors::bot::{BotActorConfig, BotBus};
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
@@ -52,6 +55,7 @@ pub struct ServerApp {
 pub struct A2aConfig {
     pub tasks: SharedTaskStore,
     pub card: AgentCard,
+    pub edge: A2aEdgeConfig,
 }
 
 /// 组合错误；不包含密钥。
@@ -77,14 +81,30 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let log: Arc<dyn SessionLog> = Arc::new(FileSessionLog::new(&config.data_dir));
     let records: Arc<dyn SessionRecordStore> =
         Arc::new(FileSessionRecordStore::new(&config.data_dir));
+    let card = AgentCard::new(
+        "OpenBot",
+        "OpenBot coding agent",
+        format!("http://{}/a2a", config.bind),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let card = if config.a2a_token.is_some() {
+        card.with_bearer_auth()
+    } else {
+        card
+    };
+    let rate_limit = (config.a2a_rate_limit > 0 && config.a2a_rate_window_ms > 0).then(|| {
+        RateLimitConfig::new(
+            config.a2a_rate_limit,
+            std::time::Duration::from_millis(config.a2a_rate_window_ms),
+        )
+    });
     let a2a = A2aConfig {
         tasks: Arc::new(FileTaskStore::new(&config.data_dir)),
-        card: AgentCard::new(
-            "OpenBot",
-            "OpenBot coding agent",
-            format!("http://{}/a2a", config.bind),
-            env!("CARGO_PKG_VERSION"),
-        ),
+        card,
+        edge: A2aEdgeConfig {
+            bearer_token: config.a2a_token.clone(),
+            rate_limit,
+        },
     };
     let bot_bus = BotBus::default();
     let bots = SupervisorBots {
@@ -180,7 +200,7 @@ pub async fn compose_with(
     })
     .with_admin_token(admin_token);
     Ok(ServerApp {
-        router: router(state).merge(openbot_a2a::router(a2a_service)),
+        router: router(state).merge(router_with_config(a2a_service, a2a.edge)),
         supervisor,
         bus,
         log,

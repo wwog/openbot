@@ -1,11 +1,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::node::{
+    EventAck, HeartbeatAck, NodePeer, RemoteCommand, RemoteCommandAck, RemoteCommandEnvelope,
+    RemoteCommandResult,
+};
+use async_trait::async_trait;
 use kameo::actor::{ActorRef, Spawn};
 use openbot_core::{
     AgentId, ApprovalPolicy, BotId, BotSpec, ClientMsgId, ConversationId, EventKind, EventPayload,
     ModelRef, PromptPlan, SessionRecord, SessionStatus, ToolPolicy,
 };
+use openbot_core::{NodeId, SessionId};
 use openbot_memory::MemoryStoreMemory;
 use openbot_store::{
     MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
@@ -538,4 +544,217 @@ async fn drain_cancels_active_turn_flushes_and_rejects_new_work() {
         ensure_after.result.is_err(),
         "supervisor must reject new sessions"
     );
+}
+
+struct FakeNodePeer {
+    commands: std::sync::Mutex<Vec<RemoteCommandEnvelope>>,
+    session_id: SessionId,
+    fail: bool,
+}
+
+impl FakeNodePeer {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            commands: std::sync::Mutex::new(Vec::new()),
+            session_id: SessionId::from_string("sess_remote_1"),
+            fail: false,
+        })
+    }
+
+    fn failing() -> Arc<Self> {
+        Arc::new(Self {
+            commands: std::sync::Mutex::new(Vec::new()),
+            session_id: SessionId::from_string("sess_remote_fail"),
+            fail: true,
+        })
+    }
+
+    fn commands(&self) -> Vec<RemoteCommandEnvelope> {
+        self.commands.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl NodePeer for FakeNodePeer {
+    async fn heartbeat(
+        &self,
+        _node_id: &NodeId,
+        _at_ms: u64,
+    ) -> Result<HeartbeatAck, crate::node::NodeError> {
+        Ok(HeartbeatAck {
+            accepted: true,
+            lease_until_ms: u64::MAX,
+        })
+    }
+
+    async fn execute(
+        &self,
+        envelope: RemoteCommandEnvelope,
+    ) -> Result<RemoteCommandAck, crate::node::NodeError> {
+        self.commands.lock().unwrap().push(envelope.clone());
+        if self.fail {
+            return Err(crate::node::NodeError::Unreachable(
+                "node offline".to_owned(),
+            ));
+        }
+        let result = match &envelope.command {
+            RemoteCommand::SpawnSession { .. } => RemoteCommandResult::SessionCreated {
+                session_id: self.session_id.clone(),
+            },
+            RemoteCommand::StopSession { session_id } => RemoteCommandResult::SessionStopped {
+                session_id: session_id.clone(),
+            },
+        };
+        Ok(RemoteCommandAck {
+            command_id: envelope.command_id,
+            result,
+        })
+    }
+
+    async fn deliver(
+        &self,
+        batch: crate::node::EventBatch,
+    ) -> Result<EventAck, crate::node::NodeError> {
+        Ok(EventAck {
+            subscription_id: batch.subscription_id,
+            from_seq: batch.from_seq,
+            to_seq: batch.to_seq,
+        })
+    }
+}
+
+#[tokio::test]
+async fn placement_spawns_on_explicit_node_and_is_client_key_idempotent() {
+    let fixture = fixture(Vec::new()).await;
+    let peer = FakeNodePeer::new();
+    fixture
+        .supervisor
+        .ask(RegisterNode {
+            node_id: NodeId::from_string("worker-1"),
+            peer: peer.clone(),
+        })
+        .await
+        .expect("register node");
+
+    let spec = SessionSpec::new(fixture.agent.clone(), fixture._dir.path().to_path_buf())
+        .with_client_key("remote-key");
+    let info = fixture
+        .supervisor
+        .ask(EnsureSessionOnNode {
+            spec: spec.clone(),
+            node: NodeId::from_string("worker-1"),
+        })
+        .await
+        .expect("ensure remote")
+        .result
+        .expect("remote session");
+    assert_eq!(info.node, Some(NodeId::from_string("worker-1")));
+    assert_eq!(info.status, SessionStatus::Active);
+    assert_eq!(info.session_id, peer.session_id);
+
+    let commands = peer.commands();
+    assert_eq!(commands.len(), 1);
+    match &commands[0].command {
+        RemoteCommand::SpawnSession { spec: sent } => assert_eq!(sent, &spec),
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let again = fixture
+        .supervisor
+        .ask(EnsureSessionOnNode {
+            spec,
+            node: NodeId::from_string("worker-1"),
+        })
+        .await
+        .expect("idempotent remote")
+        .result
+        .expect("same session");
+    assert_eq!(again.session_id, info.session_id);
+    assert_eq!(peer.commands().len(), 1, "client key must not spawn twice");
+
+    let listed = fixture.supervisor.ask(ListSessions).await.expect("list");
+    assert!(listed.iter().any(|item| item.session_id == info.session_id));
+    let fetched = fixture
+        .supervisor
+        .ask(GetSession {
+            session_id: info.session_id.clone(),
+        })
+        .await
+        .expect("get")
+        .expect("remote info");
+    assert_eq!(fetched.node, Some(NodeId::from_string("worker-1")));
+
+    fixture
+        .supervisor
+        .ask(ArchiveSession {
+            session_id: info.session_id.clone(),
+        })
+        .await
+        .expect("archive");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let commands = peer.commands();
+        if commands
+            .iter()
+            .any(|command| matches!(command.command, RemoteCommand::StopSession { .. }))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "StopSession was not sent"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let archived = fixture
+        .supervisor
+        .ask(GetSession {
+            session_id: info.session_id,
+        })
+        .await
+        .expect("get archived")
+        .expect("exists");
+    assert_eq!(archived.status, SessionStatus::Archived);
+}
+
+#[tokio::test]
+async fn placement_rejects_unknown_node_and_surfaces_remote_errors() {
+    let fixture = fixture(Vec::new()).await;
+    let error = fixture
+        .supervisor
+        .ask(EnsureSessionOnNode {
+            spec: SessionSpec::new(fixture.agent.clone(), fixture._dir.path().to_path_buf())
+                .with_client_key("missing-node"),
+            node: NodeId::from_string("worker-missing"),
+        })
+        .await
+        .expect("reply")
+        .result
+        .expect_err("missing node");
+    assert_eq!(
+        error,
+        SupervisorError::NodeNotConfigured(NodeId::from_string("worker-missing"))
+    );
+
+    let peer = FakeNodePeer::failing();
+    fixture
+        .supervisor
+        .ask(RegisterNode {
+            node_id: NodeId::from_string("worker-down"),
+            peer,
+        })
+        .await
+        .expect("register");
+    let error = fixture
+        .supervisor
+        .ask(EnsureSessionOnNode {
+            spec: SessionSpec::new(fixture.agent.clone(), fixture._dir.path().to_path_buf())
+                .with_client_key("down-node"),
+            node: NodeId::from_string("worker-down"),
+        })
+        .await
+        .expect("reply")
+        .result
+        .expect_err("remote error");
+    assert!(matches!(error, SupervisorError::Node(message) if message.contains("offline")));
 }

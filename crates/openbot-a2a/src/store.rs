@@ -59,6 +59,12 @@ pub trait TaskStore: Send + Sync {
         state: TaskState,
         updated_at_ms: u64,
     ) -> Result<(), TaskStoreError>;
+    /// 把续接消息 messageId 关联到已有 task；重复调用幂等。
+    async fn link_message(
+        &self,
+        task_id: &TurnId,
+        message_id: &ClientMsgId,
+    ) -> Result<(), TaskStoreError>;
 }
 
 /// 进程内实现；单锁保证 messageId 幂等与 task 写入原子。
@@ -127,6 +133,22 @@ impl TaskStore for MemoryTaskStore {
             .ok_or_else(|| TaskStoreError::NotFound(task_id.clone()))?;
         record.last_state = state;
         record.updated_at_ms = updated_at_ms;
+        Ok(())
+    }
+
+    async fn link_message(
+        &self,
+        task_id: &TurnId,
+        message_id: &ClientMsgId,
+    ) -> Result<(), TaskStoreError> {
+        let mut state = self.state.write().await;
+        if !state.tasks.contains_key(task_id) {
+            return Err(TaskStoreError::NotFound(task_id.clone()));
+        }
+        state
+            .messages
+            .entry(message_id.clone())
+            .or_insert_with(|| task_id.clone());
         Ok(())
     }
 }
@@ -255,6 +277,30 @@ impl TaskStore for FileTaskStore {
         record.last_state = state;
         record.updated_at_ms = updated_at_ms;
         self.write_task(&record).await
+    }
+
+    async fn link_message(
+        &self,
+        task_id: &TurnId,
+        message_id: &ClientMsgId,
+    ) -> Result<(), TaskStoreError> {
+        let _guard = self.write_lock.lock().await;
+        if self.read_task(task_id).await?.is_none() {
+            return Err(TaskStoreError::NotFound(task_id.clone()));
+        }
+        let message_path = self.message_path(message_id);
+        match tokio::fs::metadata(&message_path).await {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(parent) = message_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let tmp = message_path.with_extension("txt.tmp");
+        tokio::fs::write(&tmp, task_id.as_str()).await?;
+        tokio::fs::rename(&tmp, &message_path).await?;
+        Ok(())
     }
 }
 
