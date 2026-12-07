@@ -59,7 +59,7 @@ pub(crate) fn sampler_config(config: &ModelConfig) -> Result<SamplerConfig, Conf
         extra_headers,
         context_window: config.context_window,
         force_http1: config.force_http1,
-        idle_timeout_secs: Some(60),
+        idle_timeout_secs: Some(config.idle_timeout.as_secs().max(1)),
         ..SamplerConfig::default()
     })
 }

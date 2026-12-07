@@ -1,7 +1,7 @@
 # OpenBot 架构设计
 
-> 版本：v0.1（设计冻结候选）  
-> 状态：未开工；本文是唯一架构文档  
+> 版本：v0.1（目标架构）
+> 状态：最终预期；实现路线见 [roadmap.md](./roadmap.md)
 > 目标：Actor 编排的 Rust Agent SDK，模型协议复用 grok-build，工具/提示词对齐 codex-rs，A2A 作为 agent 边界，附带 Web UI。
 
 ---
@@ -28,11 +28,9 @@
 18. 配置与部署
 19. 可观测性与运维
 20. 测试策略
-21. 里程碑
-22. 已知限制与风险
-23. 关键决策
-24. 开放问题
-25. 附录
+21. 已知限制与风险
+22. 关键决策
+23. 附录
 
 ---
 
@@ -57,7 +55,7 @@
 - v1 不做自动分布式 failover、不做运行中会话热迁移。
 - 不重写 provider SDK；协议层复用 grok-build。
 - 不重写 codex CLI/TUI；只对齐工具和提示词契约。
-- v1 不做 Zed ACP 编辑器协议；如需要，后续加 adapter。
+- v1 不做 Zed ACP 编辑器协议。
 - 不做完整多租户 SaaS 控制面；但保留租户隔离、配额、审计的原语。
 
 ---
@@ -90,8 +88,8 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 | `AgentRef` | `(agent_id, version)`，Session 按引用固定版本 |
 | `AgentActor` | 某 `(agent_id, version)` 的能力宿主：解析、缓存、健康检查 |
 | `ResolvedAgent` | 不可变能力快照：model provider、tool catalog、skill index、MCP 配置 |
-| `Thread` | 持久会话身份；A2A `contextId`；v1 与 Session 1:1 |
-| `Session` | 一次执行绑定：环境、Agent 版本、队列、审批、日志；v1 一个 Thread 一个 active Session |
+| `Session` | 持久会话身份 + 执行绑定：环境、Agent 版本、队列、审批、日志 |
+| `Transcript` | 用户可见消息的读模型；由 `SessionLog` 投影，不是第二套会话身份 |
 | `SessionActor` | Session 的 actor；逻辑单写入点；不执行模型/工具 |
 | `SessionWriter` | SessionActor 独占的落盘 task：分配 `seq`、group commit、广播 durable 事件 |
 | `Turn` | 一次输入到终态的有界执行；不是 actor |
@@ -109,7 +107,7 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 | `Skill` | `SKILL.md`：元数据进 prompt，正文按需加载 |
 | `MCP` | Model Context Protocol server；工具目录 + 连接 |
 
-**Thread / Session 的关系**：v1 强制 1:1，`thread_id == session_id`，对外只暴露一个 id；内部保留 `ThreadId` 类型，未来支持同一 Thread 迁移到新 Session 时不改客户端协议。
+**Session 是唯一会话身份**：不引入 Thread 或第二套 id。A2A 的 `contextId` 直接用 `session_id`。只有做“同一会话分叉/迁移”时才显式引入 `ConversationId`，不要提前造一层 1:1 的空概念。
 
 ### 3.2 所有权
 
@@ -117,7 +115,7 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 |---|---|---|---|
 | Agent 定义 | AgentRegistry | AgentActor / Session | 新版本追加，不改旧版本 |
 | 会话历史、事件日志 | SessionActor + SessionWriter | Gateway/A2A/远端订阅 | 单写 |
-| Thread 读模型 | ThreadStore | Bot/UI/A2A 查询 | 只读投影 |
+| Transcript 读模型 | TranscriptStore | Bot/UI/A2A 查询 | 只读投影 |
 | 目录、放置 | SupervisorActor | Gateway/Bot/Agent | Supervisor 写 |
 | Bot 上下文 | 无 | — | 每条消息重建 |
 | 审批 | SessionActor | Gateway/UI/A2A | SessionActor 写 |
@@ -130,7 +128,6 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 ```text
 AgentSpec 1 ── N AgentActor        （版本 × 节点）
 AgentSpec 1 ── N Session
-Thread    1 ── 1 Session           （v1）
 Session   1 ── N Turn              （最多一个 active）
 Turn      1 ── 1 A2A Task
 Bot       N ── M Session           （只引用）
@@ -140,7 +137,7 @@ Node      1 ── N Session           （home 节点）
 
 **硬规则**：
 
-- `SessionLog` 是唯一写入；`ThreadStore` 只是投影，禁止双写。
+- `SessionLog` 是唯一写入；`TranscriptStore` 只是投影，禁止双写。
 - `AgentActor` 只返回 `Arc<ResolvedAgent>` 快照，不代理每次工具调用。
 - Bot/Agent 可以持有 `SessionHandle`，但不拥有 Session 生命周期。
 - 只有 Supervisor 能创建/停止/迁移 Session。
@@ -265,7 +262,7 @@ ResolvedAgent {
 
 ```text
 SessionState {
-  id, thread_id, agent_ref, environment,
+  id, agent_ref, environment,
   status: Creating|Active|Idle|Draining|Archived|Recovering|Failed,
   queue, active_turn,
   pending_approvals,
@@ -448,7 +445,7 @@ Client → A2A Gateway → EnsureSession(contextId) → SessionActor.Enqueue
        ← Task(SUBMITTED/WORKING) → SSE TaskStatus/Artifact updates
 ```
 
-- `contextId` = Thread/Session id；`taskId` = Turn id。
+- `contextId` = `session_id`；`taskId` = Turn id。
 - 审批 → `INPUT_REQUIRED`；取消 → `CANCELED`。
 - `messageId` 幂等；重复请求返回同一 task。
 - `SubscribeToTask` 从 `from_seq` 回放 durable 事件。
@@ -559,15 +556,13 @@ Failed { error: TurnError, usage }
 
 ```rust
 ModelStep {
-    items: Vec<ModelItem>,      // 有序：Text / Reasoning / ToolCall
-    stop_reason: StopReason,
-    usage: TokenUsage,
-    provider_state: Option<ProviderState>, // 原样回传的不透明块
+    index: u32,
+    response: ModelResponse, // items/stop/usage/metrics/provider_state
 }
 ```
 
-- 保留顺序；不要用三个聚合字段做持久化。
-- `reasoning_signature` 抽象为 `ProviderBlob`，兼容 Anthropic thinking、OpenAI reasoning item。
+- `response.items` 是权威输出，保留 ordered reasoning/assistant/backend tool；不要用聚合字段重建。
+- `reasoning_signature` 与 provider 原始块进 `ProviderState`，兼容 Anthropic thinking、OpenAI reasoning item。
 - `StopReason`：`EndTurn | ToolUse | MaxTokens | StopSequence | ContentFilter | Pause | Unknown`。
 - 工具调用保留 `id/name/arguments/raw_arguments/provider_meta`。
 
@@ -687,7 +682,7 @@ SessionActor（逻辑写入者）
 
 - `SessionLog`：append-only、分段、CRC、`seq`、`kind`、`payload`。
 - `Snapshot`：每 N 事件或 M 字节；`snapshot-{seq}`；启动时 snapshot + tail。
-- `ThreadStore`：用户可见消息投影；异步、幂等、按 `seq` 更新。
+- `TranscriptStore`：用户可见消息投影；异步、幂等、按 `seq` 更新。
 - 投影失败不影响 turn；投影滞后暴露 `projection_lag`。
 - 日志损坏：从最后一个完整记录恢复；尾部半条丢弃并告警。
 
@@ -734,7 +729,7 @@ EventEnvelope {
 | 接口 | 职责 | 默认实现 |
 |---|---|---|
 | `SessionLog` | append/replay/snapshot | 每 session 分段 append 文件 + group commit |
-| `ThreadStore` | 用户可见消息投影 | SQLite（WAL） |
+| `TranscriptStore` | 用户可见消息投影 | SQLite（WAL） |
 | `SessionRecordStore` | 目录索引 | SQLite |
 | `AgentRegistry` | AgentSpec 版本 | SQLite + 文件资产 |
 | `BotRegistry` | BotSpec | SQLite |
@@ -749,7 +744,7 @@ EventEnvelope {
 ### 10.2 一致性
 
 - 日志是唯一真相源；投影可重建；目录可重建。
-- 禁止双写：SessionActor 不直接写 ThreadStore；投影器消费日志。
+- 禁止双写：SessionActor 不直接写 TranscriptStore；投影器消费日志。
 - 投影更新幂等：`INSERT OR REPLACE ... WHERE seq <= ?`，按 `seq` 防回退。
 - 跨 store 不做分布式事务；用 outbox/事件驱动。
 
@@ -782,7 +777,7 @@ EventEnvelope {
 - 约束：cwd、路径 allowlist、env scrub、网络策略、进程数/CPU/内存/时间。
 - Shell 工具：可执行 allowlist；命令解析用于风险分级，不作为唯一安全边界。
 - 写操作：workspace 外默认拒绝；需要审批或显式权限。
-- 跨平台：macOS seatbelt、Linux landlock/namespace、Windows job object（后续）。
+- 跨平台：macOS seatbelt、Linux landlock/namespace、Windows job object。
 
 ### 11.3 审批
 
@@ -829,7 +824,7 @@ EventEnvelope {
 | 空闲 session 内存 | ≤ 1MB |
 | 启动目录加载 | ≤ 1s @10k sessions |
 
-这些是初始目标，必须用基准校准；不达标不放行里程碑。
+这些是目标，必须用基准校准；不达标不放行。
 
 ### 12.2 热路径规则
 
@@ -874,32 +869,462 @@ EventEnvelope {
 
 ## 13. 协议
 
-### 13.1 模型 API（出站）
+### 13.1 模型协议层
 
-复用 grok-build：
+本节定义协议层的最终契约。实现顺序与当前进度见 [roadmap.md](./roadmap.md)。
+
+#### 13.1.1 问题清单
+
+| # | 风险 | 后果 | 设计对策 |
+|---|---|---|---|
+| 1 | 有损归一化：只留 text/tool_calls | thinking/signature、hosted tool、图片、有序 item 丢失，多轮无法回放 | 规范 `ModelItem` 有序列表 + `ProviderState` 原样保存 |
+| 2 | 隐藏重试 | 重复文本、重复计费、UI 状态错乱 | adapter 单次请求；TurnWorker 重试；错误带 phase |
+| 3 | 终态重复或缺失 | turn 卡死、UI 永远 running | 终态恰好一次；之后不再发事件 |
+| 4 | 能力差异 | 静默降级或 provider 400 | `ModelCapabilities` 预检；显式降级/拒绝 |
+| 5 | 流中断/取消 | HTTP task 泄漏、turn 挂起 | CancellationToken + 四类 timeout + abort-on-drop |
+| 6 | 背压 | 慢订阅者拖垮 provider 读取/OOM | 有界通道 + delta 合并；只丢 ephemeral |
+| 7 | 错误分类丢失 | 该重试的不重试、不该重试的狂重试 | `ModelError { kind, phase, retryable, retry_after }` |
+| 8 | 本机路径/vendor 漂移 | 换机器不可构建 | git pin / fork / vendor；禁止机器路径 |
+| 9 | Responses 协议差异 | 契约未覆盖时会偏离 Chat/Messages | mock/contract + 可选 live smoke |
+| 10 | 密钥泄漏 | 日志/错误带 key | Debug/Display redaction；禁止把 header 写入事件 |
+| 11 | schema 漂移 | 旧事件/旧状态无法重放 | canonical `SCHEMA_VERSION` + 加法演进 |
+| 12 | 热路径开销 | TTFT/吞吐退化 | 共享 HTTP/2、零拷贝、delta 合并、不逐 token 落盘 |
+
+#### 13.1.2 分层与职责
 
 ```text
-vendor/grok-build/
-  xai-grok-sampler/        # SamplingClient + stream_*
-  xai-grok-sampling-types/
-  xai-grok-auth/           # 薄依赖，必要时 patch
-  xai-grok-version/
+TurnWorker
+  └─ ModelProvider（端口）
+       └─ ModelAdapter（协议映射 + 能力声明）
+            └─ grok SamplingClient / stream_*
+                 └─ HTTP / SSE
 ```
 
-- 三个后端：`stream_chat_completions`、`stream_responses`、`stream_messages`。
-- `SamplerConfig` 已支持 `api_key`、`base_url`、`api_backend`、`auth_scheme`（Bearer/XApiKey）、`extra_headers`、`request_compression`、`force_http1`、`idle_timeout`。
-- `SamplingClient` 可 Clone，共享 reqwest 连接池。
-- `stream_messages` 保留 block 顺序和 thinking signature；`stream_responses` 处理 reasoning/output_index。
-- 用 Layer 1/2，不用 `SamplerActor`；重试/取消/事件由 TurnWorker 控制。
-- `openbot-model-grok` 做防腐层：`ModelRequest/ModelEvent` ↔ sampler 类型；不把 xAI 类型泄漏到 core。
-- vendor 锁 commit；Apache-2.0 NOTICE；只读 mirror，不依赖 main。
+| 层 | 负责 | 不负责 |
+|---|---|---|
+| `openbot-model` | 规范会话、请求、事件、错误、能力 | HTTP、鉴权、grok 类型 |
+| `openbot-model-grok` | Chat/Responses/Messages 映射；grok 类型只在内部 | 会话、turn、工具执行、重试 |
+| `TurnWorker` | 重试、预算、取消编排、落事件 | HTTP/SSE 解析 |
+| grok sampler | HTTP、SSE、协议解析、usage 聚合 | 我们的会话语义 |
+
+**硬规则**：grok 类型不得越过 `openbot-model-grok`；core 不依赖任何 provider crate。
+
+端口契约：
+
+```rust
+#[async_trait]
+pub trait ModelProvider: Send + Sync {
+    fn capabilities(&self) -> &ModelCapabilities;
+
+    async fn stream(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<ModelEventStream, ModelError>;
+}
+
+type ModelEventStream = Pin<Box<dyn Stream<Item = ModelEvent> + Send>>;
+```
+
+- `stream()` 的 `Err` 只用于 preflight/建连前错误；流内错误走 `Failed` 事件。
+- `capabilities()` 是不可变声明；adapter 构造后不再变化。
+- `cancel` 必须贯穿连接、读流和 decode；drop stream 等价取消。
+
+#### 13.1.3 规范会话模型
+
+不再用 `ChatMessage { role, content }` 作为主模型。它只能表达“文本 + 一轮工具”，无法表达 thinking、hosted tool、图片和有序 item。
+
+```rust
+enum ModelItem {
+    System { text: String },
+    User { parts: Vec<ContentPart> },
+    Assistant {
+        content: String,
+        tool_calls: Vec<ModelToolCall>,
+        provider_state: Option<ProviderState>,
+    },
+    ToolResult {
+        tool_call_id: String,
+        parts: Vec<ContentPart>,
+        is_error: bool,
+    },
+    Reasoning {
+        text: String,
+        signature: Option<String>,
+        provider_state: Option<ProviderState>,
+    },
+    BackendToolCall { provider_state: ProviderState },
+}
+
+enum ContentPart {
+    Text(String),
+    Image { media_type: String, source: ImageSource },
+}
+
+enum ImageSource {
+    Url(String),
+    Base64(String),
+}
+
+struct ProviderState {
+    protocol: ModelProtocol,
+    model: String,
+    adapter_version: String,
+    kind: String,
+    schema: u16,
+    payload: serde_json::Value, // 不透明，原样回传
+}
+```
+
+规则：
+
+- `Vec<ModelItem>` 的顺序就是 provider 看到的顺序；reasoning 是 assistant 的兄弟项，不塞进 assistant。
+- 多个 `System` 合法；Chat 逐条映射，Messages 合并为 system blocks，Responses 走 instructions/system items。
+- `ProviderState` 保存无法中立表达的字段（Responses reasoning item、hosted tool payload、Anthropic thinking 原始块）；adapter 优先原样回传，缺失时再从 text/signature 重建。
+- `ProviderState` 只在同 protocol + 同 model + 同 adapter schema 下有效；跨协议/跨模型/跨 adapter 切换时必须显式转换或丢弃，不能把旧状态塞给新 provider。
+- `ToolResult` 支持文本 + 图片；`is_error` 只在 provider 支持时上送，否则 adapter 必须把错误写进 content，不能丢。
+- 多个 `System` 合法；如果 provider 只支持单 system，adapter 合并并发送 `Diagnostic::Degraded`。
+- 缺失 tool_call id 时 adapter 合成稳定 id，tool result 必须复用同一 id；不能依赖 provider 补。
+- 未知字段进 `ProviderState`，不静默丢弃；无法映射时返回 `UnsupportedCapability`，不假装成功。
+
+这与 grok 的 `ConversationItem` 一一对应：`System/User/Assistant/ToolResult/Reasoning/BackendToolCall`。adapter 只做机械映射。
+
+终态响应也必须完整，不能只给 `text + tool_calls`：
+
+```rust
+struct ModelResponse {
+    items: Vec<ModelItem>,              // 权威输出；含 reasoning/backend tool
+    stop: StopReason,                   // EndTurn/ToolUse/MaxTokens/StopSequence/ContentFilter/Pause/Unknown
+    stop_message: Option<String>,
+    raw_stop_reason: Option<String>,
+    stop_sequence: Option<String>,
+    message_id: Option<String>,
+    usage: Option<ModelUsage>,
+    cost_usd_ticks: Option<i64>,
+    metrics: ModelMetrics,              // TTFT/TTLB/chunk 数
+    provider_state: Option<ProviderState>,
+}
+
+struct ModelUsage {
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    total_tokens: u32,
+    reasoning_tokens: u32,
+    cached_prompt_tokens: u32,
+    cache_creation_prompt_tokens: u32,
+}
+
+struct ModelMetrics {
+    ttft_ms: Option<u64>,
+    ttlb_ms: Option<u64>,
+    chunk_count: u64,
+}
+```
+
+`ModelResponse.items` 只含输出侧（`Assistant`/`Reasoning`/`BackendToolCall`），不回填输入侧的 System/User/ToolResult；输入由调用方保留，避免双写和重复。
+
+#### 13.1.4 请求模型
+
+```rust
+struct ModelRequest {
+    items: Vec<ModelItem>,
+    tools: Vec<ToolDefinition>,
+    tool_choice: ToolChoice,
+    params: SamplingParams,          // max_tokens/temperature/top_p/stop/reasoning_effort
+    length_policy: LengthPolicy,     // Fail | CompleteToolCalls | CompletePartial
+    response_format: Option<ResponseFormat>, // JSON schema / native structured output
+    hosted_tools: Vec<HostedTool>,   // web_search 等；能力门控
+    cache: CacheHints,               // prompt_cache_key / breakpoints
+    metadata: RequestMetadata,       // trace_id/conversation_id/request_id/timeout
+}
+
+struct SamplingParams {
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    stop: Vec<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+}
+```
+
+请求规则：
+
+- `max_tokens`/`temperature` 由请求覆盖 client 默认值；adapter 负责 `max_tokens` vs `max_completion_tokens` 的协议差异。
+- `length_policy` 显式：`Fail | CompleteToolCalls | CompletePartial`；默认按 profile 选择，不硬编码。
+- `prompt_cache_key`、cache breakpoints 只在 capability 支持时发送；否则忽略并记录 `Diagnostic`。
+- 结构化输出：原生支持则发 schema；Messages 走 grok 的 StructuredOutput tool；都不支持则预检失败。
+- hosted tools 只在 `capabilities.hosted_tools` 允许时发送；否则降级为本地工具或拒绝。
+- 不在请求里放 API key、tenant secret、完整文件内容；密钥只存在于 client 配置。
+
+工具形态必须覆盖 codex 的 `ToolSpec`，不能只支持 JSON function：
+
+```rust
+enum ToolDefinition {
+    Function { name: String, description: Option<String>, parameters: serde_json::Value },
+    Freeform { name: String, description: Option<String>, format: FreeformFormat },
+    Namespace { name: String, description: Option<String>, tools: Vec<ToolDefinition> },
+}
+
+enum HostedTool {
+    WebSearch { filters: Option<serde_json::Value> },
+    // 扩展位：XSearch / CodeInterpreter / ToolSearch
+}
+```
+
+规则：
+
+- `Freeform`（例如 codex 的 apply_patch）只在 provider 支持时发送；Messages 等不支持时降级为 JSON function schema，并记录 `Diagnostic::Degraded`。
+- `Namespace` 优先原生命名空间；不支持时按稳定规则扁平化（例如 `namespace__tool`），不能静默改模型看到的工具名。
+- `ToolSearch`/hosted web search 只在 capability 允许时启用；否则使用完整工具目录或本地工具，必须显式。
+- `ToolChoice::Required/Function` 也要看 `tool_choice_modes`；不支持时预检失败或降级为 `Auto`，不能悄悄忽略。
+- 工具参数是模型生成的 JSON 字符串；adapter 不解释、不修复，TurnWorker 负责解析/校验/审批。
+
+#### 13.1.5 能力协商
+
+每个 adapter 必须声明：
+
+```rust
+struct ModelCapabilities {
+    protocol: ModelProtocol,
+    model: String,                   // 能力按 model 变，不只按 protocol
+    streaming: bool,
+    tool_calls: bool,
+    streaming_tool_calls: bool,
+    parallel_tool_calls: bool,
+    tool_choice_modes: ToolChoiceModes, // Auto/None/Required/Named
+    freeform_tools: bool,
+    tool_namespaces: bool,
+    tool_search: bool,
+    reasoning: ReasoningSupport,     // summary/signature/encrypted/replay_required
+    images: bool,
+    hosted_tools: HostedToolMask,    // web_search/x_search/code_interpreter
+    structured_output: StructuredOutputSupport, // native/via_tool/none
+    prompt_cache: PromptCacheSupport,// automatic/key/breakpoints
+    multiple_system: bool,
+    max_context_tokens: u64,
+    max_output_tokens: u32,
+}
+```
+
+规则：
+
+- `ModelProvider::stream` 先做 preflight：请求里的每个能力都被声明支持；否则返回 `UnsupportedCapability`，不发出 HTTP。
+- 允许的降级必须显式：例如 Messages 上 freeform `apply_patch` → JSON function schema；Messages 上 hosted web_search → 本地 `web_search` 工具或拒绝。
+- 降级发 `Diagnostic { kind: Degraded, ... }`，不静默。
+- 能力声明是 adapter 的契约测试对象：声明支持的能力必须有 fixture 测试；声明不支持的必须测试拒绝。
+
+#### 13.1.6 流事件生命周期
+
+```text
+Started
+  → ResponseStarted?        // headers/message_start，含 message_id/model/initial usage
+  → Delta*                  // Text / Reasoning / Narration，带 item/part index
+  → ToolCallDelta*          // 按 tool_index 聚合
+  → BackendToolCallStarted/Completed*
+  → Completed { response }  // 唯一成功终态
+  → Failed { error }        // 唯一失败终态
+```
+
+```rust
+enum ModelEvent {
+    Started { request_id: String, model: String },
+    ResponseStarted { message_id: Option<String>, model: Option<String>, input_tokens: Option<u64> },
+    Delta { item_index: u32, part_index: u32, channel: DeltaChannel, text: String },
+    ToolCallDelta { tool_index: u32, id: Option<String>, name: Option<String>, arguments_delta: Option<String> },
+    BackendToolCallStarted { call_id: String, name: String },
+    BackendToolCallCompleted { call_id: String, name: String, result: Option<serde_json::Value> },
+    Completed { response: Box<ModelResponse> },
+    Failed { error: ModelError },
+    Diagnostic { kind: DiagnosticKind, payload: serde_json::Value },
+}
+
+enum DeltaChannel { Text, Reasoning, Narration }
+```
+
+规则：
+
+- **恰好一个终态**：`Completed` 或 `Failed`，之后不再发任何事件。
+- `Completed.response.items` 是权威；delta 只是实时展示。重连/回放以 `ModelResponse` 为准。
+- `Delta` 必须带 `item_index/part_index`；文本/推理/叙述分开，`Narration` 不混进 `Text`。
+- `item_index` 对应 `Completed.response.items` 的下标；`part_index` 是 item 内 content 顺序；`tool_index` 是 assistant `tool_calls` 的下标。
+- `ToolCallDelta` 的 `id/name` 可能只在首块出现；最终以 `Completed.response` 的完整 tool_calls 为准。
+- `ResponseStarted` 可选；provider 不提供时跳过，但 `Started` 必须先于任何 delta。
+- `Diagnostic` 承载 provider metadata、图片被剥离、doom-loop 信号、降级；不属于会话内容。
+- 消费者 drop stream = 取消；adapter 必须 abort HTTP，不留下后台 task。
+- 取消且消费者仍在读：发 `Failed { kind: Cancelled }`；stream 已 drop 则不保证终态，由 TurnWorker 记录 Cancelled。
+- 终态与取消竞争：第一个终态赢；终态后的取消是 no-op，迟到的 `Completed` 必须丢弃。
+- 空响应：没有 text/tool_call/reasoning 且 provider 正常结束 → `Failed(EmptyResponse)`；provider 明确 content filter → `Completed { stop: ContentFilter }` 或 `Failed(ContentFilter)`，由 adapter 按 wire 语义二选一并固定。
+
+#### 13.1.7 重试、取消、超时
+
+**adapter 单次请求，不做隐藏重试。** grok 的 `Retrying` 事件只由 `SamplerActor` 发出；我们使用 Layer 1/2，必须显式承认这一点。
+
+| 责任 | 归属 |
+|---|---|
+| 连接/首包/idle/总超时 | adapter 配置并执行 |
+| 取消 token | 调用方传入；adapter select + abort |
+| 重试次数/退避/jitter | TurnWorker |
+| 首 token 前重试 | TurnWorker 允许（连接/429/5xx/超时） |
+| 首 token 后重试 | 默认禁止；必须显式丢弃已展示内容并记录 retraction |
+| 429 的 `Retry-After` | adapter 放进 `ModelError.retry_after`，TurnWorker 遵守 |
+| context length | 不重试；TurnWorker 触发 compact |
+| auth | 不重试；TurnWorker 可刷新凭据后显式重试 |
+
+超时四类，全部可取消：
+
+```text
+connect_timeout
+headers_timeout   // TTFT 上限
+idle_timeout      // 两个 chunk 之间
+total_timeout     // 单次 model request；turn 总预算在 TurnWorker
+```
+
+“首 token 后不重试”按 **first durable output** 判定：text/reasoning/tool_call delta 任一出现即算已输出；TurnWorker 不能静默重试。
+
+取消语义：
+
+- `CancellationToken` 触发 → 停止读流、abort request、释放连接；
+- adapter 不发任何后续 delta；
+- 若还能写事件，发 `Failed(Cancelled)`；否则由 TurnWorker 写 `Cancelled` 终态。
+
+#### 13.1.8 错误分类
+
+```rust
+struct ModelError {
+    kind: ModelErrorKind,
+    message: String,
+    phase: ErrorPhase,          // Preflight/Connect/Headers/Stream/Decode/Finalize
+    retryable: bool,
+    retry_after: Option<Duration>,
+    provider_status: Option<u16>,
+    provider_code: Option<String>,
+    emitted_output: bool,       // 是否已向消费者发过 delta/step
+}
+
+enum ModelErrorKind {
+    Auth, RateLimit, Timeout, Unavailable, InvalidRequest,
+    ContextLength, ContentFilter, UnsupportedCapability,
+    Protocol, EmptyResponse, Cancelled, Internal,
+}
+```
+
+规则：
+
+- `Preflight` 错误由 `stream()` 同步返回；不进事件流。
+- 流内错误走 `Failed`；`phase` 告诉 TurnWorker 能否重试。
+- `emitted_output=true` 时 TurnWorker 不得静默重试；否则会产生重复文本/重复工具调用。只能显式撤回并记录 retraction。
+- 错误 `Display`/`Debug` 不含 key、Authorization header、完整请求体。
+- 未知 provider 错误归 `Protocol`，保留脱敏后的 code/message。
+- `ContentFilter` 不是 retryable；`EmptyResponse` 由 TurnWorker 按策略决定。
+- `ContentFilter` 作为 provider stop reason 时走 `Completed { stop: ContentFilter }`；作为 API 错误体时走 `Failed(ContentFilter)`。同一 wire 语义只允许一种映射，adapter 固化并测试。
+- 不把 provider 的原始错误字符串直接暴露给终端用户；UI 用稳定文案 + 下一步。
+
+#### 13.1.9 流式、背压与性能
+
+- **共享 HTTP**：`SamplingClient` 的 reqwest client 复用连接池；HTTP/2；TLS 预热；provider 支持时 zstd。
+- **有界通道**：默认 128–256 个事件；生产者不得无限缓冲。
+- **delta 合并**：文本/推理按 16–32ms 或 64 字符合并；首 token 不延迟。
+- **只丢 ephemeral**：通道满时合并/丢弃 delta，发 `Diagnostic::Lagged`；`Completed/Failed`/tool 边界永不丢。
+- **终态发送**：`Completed/Failed` 用 await send；消费者已关闭则 abort；不得因通道满而丢弃终态。
+- **零拷贝**：`Arc<str>`/`Bytes`/`Arc<[ModelItem]>`；重试不 clone 全量会话。
+- **不逐 token 落盘/过网/进 actor mailbox**；TurnWorker 只持久化 durable step/终态。
+- **指标**：TTFT、TTLB、chunks、tokens/s、错误率、retry 次数、降级次数。
+- **资源上限**：单响应、单事件、`ProviderState`、tool schema 都有字节上限；超限返回 `Failed(Protocol/InvalidRequest)` 或转 artifact，不能无限缓冲。
+- **并发**：每 provider 有最大并发流 + circuit breaker；429 优先用 `retry_after`，不做无界并发重试。
+- **大输出**：text 留在 response；artifact/大工具输出由上层截断 + 引用，adapter 不替上层决定。
+
+#### 13.1.10 多协议差异矩阵
+
+| 能力 | Chat Completions | Responses | Anthropic Messages |
+|---|---|---|---|
+| system | 多条 system message | instructions/system items | system blocks，多条合并 |
+| tools | function | function/custom/freeform + hosted | tool_use/tool_result |
+| freeform tools | 按 provider 能力 | custom | 降级 JSON function |
+| tool search | 按 provider 能力 | 支持 | 不声明 |
+| reasoning | `reasoning_content` | reasoning items + encrypted | thinking + signature |
+| images | user content | input items | image blocks |
+| hosted tools | 无 | web/x/code interpreter | 无（按 provider 能力） |
+| structured output | native json_schema | native json_schema | 通过 StructuredOutput tool |
+| prompt cache | provider 自动/隐式 | `prompt_cache_key` | cache_control breakpoints |
+| stop 细节 | finish_reason | status/incomplete_details | stop_reason/stop_sequence |
+| DeepSeek | ✅ `api.deepseek.com` | 不声明支持 | ✅ `api.deepseek.com/anthropic` |
+
+协议差异只允许出现在 adapter 和 capability 表里，不允许出现在 `ModelItem` 语义里。
+
+#### 13.1.11 稳定性不变量
+
+1. 恰好一个终态；终态后零事件。
+2. `Completed.response.items` 权威；delta 可重建。
+3. 规范会话有序；不把 reasoning/backend tool 折叠进 text。
+4. `ProviderState` 优先原样回传；不静默丢未知字段。
+5. 不支持的能力在 preflight 失败，不发网络请求。
+6. adapter 单次请求；重试只发生在 TurnWorker。
+7. 取消/超时/断流都能释放 HTTP task，不泄漏。
+8. 有界背压；慢消费者不拖垮 provider 读取。
+9. 错误/日志/事件不含密钥。
+10. canonical schema 只做加法；破坏性变更升 `SCHEMA_VERSION`。
+11. 同一 fixture 的产物确定；golden 事件序列可回归。
+12. 构建不依赖机器路径；只用 pin 的 git/fork 或 vendor。
+
+#### 13.1.12 版本与便携性
+
+- `ModelItem`/`ModelRequest`/`ModelResponse`/`ModelEvent` 都有 `SCHEMA_VERSION`；serde tag 稳定；新增字段必须可选。
+- canonical enum/struct 用 serde tag 稳定版本；新增字段必须可选，新增 variant 需兼容策略（`#[non_exhaustive]` 或显式 schema 版本）。
+- `ProviderState` 带 `schema`，adapter 升级时可 upcast；无法识别时保留，不解释。
+- 每个 adapter 暴露 `adapter_version` + `capabilities_hash`，进事件/诊断，便于排障。
+- 依赖来源只允许两种：
+  1. **pin rev 的 git dependency**（开发/CI）；
+  2. **vendor 最小闭包**（发布/离线）。
+- 禁止 `/Users/...`、`../grok-build` 这类机器路径进入 `Cargo.toml`。
+- 上游 `xai-org/grok-build` 是只读镜像；推荐 fork 到自己仓库并 pin rev；`async-openai` 的 patch 同理。
+- `Cargo.lock` 必须提交；CI 用 `--locked`；`cargo metadata --locked` 作为便携性门禁。
+- Apache-2.0 NOTICE 随 vendor/fork 分发。
+
+#### 13.1.13 测试矩阵
+
+| 层 | 测什么 | 必须失败/覆盖 |
+|---|---|---|
+| 映射 | 每个 `ModelItem` ↔ grok `ConversationItem` | reasoning/signature、tool result、图片、backend tool |
+| 请求 | 每个 capability 的 supported/unsupported | 不支持时 preflight 拒绝 |
+| 事件 | 每个 `SamplingEvent` 的映射 | 终态重复、终态后事件、delta 乱序 |
+| mock SSE | Chat/Responses/Messages | 文本、reasoning、tool call、tool result、多 system、图片 |
+| 错误 | 401/429/500/超时/断流/空响应/content filter | 分类、retry_after、phase |
+| 取消 | 首 token 前/后取消 | 无泄漏、无重复终态 |
+| 背压 | 慢消费者/大输出 | 只丢 delta、终态可达 |
+| live smoke | DeepSeek Chat/Messages；可选 Responses | 真实鉴权/SSE/usage |
+| 便携性 | clean checkout + `--locked` | 无本机路径、可解析 |
+| 性能 | TTFT 额外开销/流开销/内存 | 不回退 |
+
+#### 13.1.14 扩展 checklist
+
+新增协议：
+
+1. 实现 `ModelAdapter`，声明 `ModelCapabilities`；
+2. 双向映射 `ModelItem`/`ModelRequest`/`ModelResponse`；
+3. 映射全部 `SamplingEvent` 或显式 `Diagnostic`；
+4. 映射错误与 phase；
+5. 添加 mock SSE fixtures 与 contract tests；
+6. 添加可选 live smoke；
+7. 记录 provider 差异与降级策略；
+8. 不动 `openbot-model` 的既有语义；需要新字段时走 schema 加法。
+
+新增能力（例如 hosted web search）：
+
+1. 加 canonical variant + capability flag；
+2. adapter 映射 + 不支持时的显式降级；
+3. 事件/诊断映射；
+4. golden test；
+5. UI/A2A 投影；
+6. schema 版本与文档。
+
+**验收标准**：新协议/新能力只改 adapter + 测试 + 文档；`openbot-model` 的旧代码和 TurnWorker 不需要改。做不到，说明抽象还不对。
 
 ### 13.2 A2A（入/出）
 
 - v1.0；先 JSON-RPC + SSE，gRPC binding 后置。
 - Agent Card：name/description/skills/capabilities/security/supportedInterfaces。
 - 方法：`SendMessage`、`SendStreamingMessage`、`GetTask`、`CancelTask`、`SubscribeToTask`。
-- `contextId` = Thread；`taskId` = Turn；`messageId` 幂等。
+- `contextId` = `session_id`；`taskId` = Turn；`messageId` 幂等。
 - 状态映射：
 
 | 内部 | A2A |
@@ -944,7 +1369,7 @@ vendor/grok-build/
 | `code-mode` + `v8-poc` | `openbot-js` boa，接口对齐 |
 | `rmcp-client` | `openbot-mcp` |
 | `skills` | `openbot-skills` |
-| `protocol/app-server` | 不作为 v1 依赖；未来可加 adapter |
+| `protocol/app-server` | 不作为 v1 依赖；可选 adapter 不属于 v1 |
 | `rollout/trace` | durable event log |
 
 规则：
@@ -960,7 +1385,7 @@ vendor/grok-build/
 
 | 上下文 | 构建者 | 数据来源 | 持久化 | 是否跨消息累积 |
 |---|---|---|---|---|
-| Session 上下文 | `SessionContextBuilder` | SessionLog/ThreadStore + AgentSpec + memory + skills | 是 | 是 |
+| Session 上下文 | `SessionContextBuilder` | SessionLog/TranscriptStore + AgentSpec + memory + skills | 是 | 是 |
 | Bot 上下文 | `BotContextBuilder` | 最近消息 + memory + 目录 + 当前消息 | 否 | 否 |
 | Agent 资产 | AgentActor | AgentSpec/文件资产 | 是 | 不适用 |
 | 压缩摘要 | `Compact` turn | transcript 尾部 | 是 | 作为消息 |
@@ -981,7 +1406,7 @@ vendor/grok-build/
 |---|---|---|
 | 新工具 | `openbot-tools` 实现 `Tool` + 注册 | actors |
 | 新模型协议 | `openbot-model-*` 实现 `ModelProvider` | core/actors |
-| 新存储 | 实现 `SessionLog/ThreadStore/...` | actors |
+| 新存储 | 实现 `SessionLog/TranscriptStore/...` | actors |
 | 新内存后端 | 实现 `MemoryStore` | actors |
 | 新协议 | 实现 `openbot-api` 的 service trait + gateway | actors |
 | 新 JS runtime | 实现 `ScriptRuntime` | turn/core |
@@ -1004,7 +1429,7 @@ crates/
   openbot-tools      ToolSpec/registry/builtins/approvals/apply_patch
   openbot-model      ModelProvider + ModelEvent + tokenizer trait
   openbot-model-grok vendor sampler 适配层
-  openbot-store      SessionLog/ThreadStore/SessionRecord/Artifact
+  openbot-store      SessionLog/TranscriptStore/SessionRecord/Artifact
   openbot-actors     supervisor/agent/session/bot/node
   openbot-runtime    sandbox/exec/file ops
   openbot-mcp        MCP host/client/catalog
@@ -1069,7 +1494,7 @@ data/
   sessions/{session_id}/log-*.jsonl
   sessions/{session_id}/snapshot-*.json.zst
   artifacts/{sha256}
-  openbot.db              # directory/thread/task/memory index
+  openbot.db              # directory/session/task/memory index
   secrets/                # 只存权限受控的 ref
 ```
 
@@ -1129,23 +1554,7 @@ data/
 
 ---
 
-## 21. 里程碑
-
-| 阶段 | 交付 | 退出条件 |
-|---|---|---|
-| M0 | core（ids/spec/event/turn）+ testkit fake model | 非法迁移/seq/replay 测试全红过；性能微基准基线 |
-| M1 | Supervisor + Agent + Session + Writer + Worker + SSE + 最小 UI | 单 session 端到端；取消/审批/重连；SLO 达标 |
-| M2 | Bot + memory + 路由绑定 + 派发 | Bot 重启不丢上下文；2 轮上限；快路径/回退 |
-| M3 | A2A server + Agent Card + TaskStore | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
-| M4 | 恢复 + drain + supervisord + schema 版本 | kill -9 恢复；升级后补事件；旧日志 replay |
-| M5 | kameo remote + NodeActor + EventSink | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
-| M6 | MCP + skills + boa code mode + 完整 UI | 降级/预算终止可测；安全测试通过 |
-
-不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
-
----
-
-## 22. 已知限制与风险
+## 21. 已知限制与风险
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
@@ -1158,11 +1567,13 @@ data/
 | 尾延迟 | 用户体验 | 控制/数据分离、group commit、背压、基准门禁 |
 | A2A 版本演进 | 协议不兼容 | v1.0 锁定、版本头、兼容测试 |
 | 提示词/工具漂移 | 行为回归 | golden test、content hash、显式升级 |
-| 无自动 failover | 节点故障中断 | v1 接受；后续 lease/共识 |
+| 协议层有损归一化 | thinking/hosted tool/图片丢失，多轮无法回放 | `ModelItem` + `ProviderState` 契约，contract tests |
+| 依赖不可构建 | 换机器/CI 失败 | pin fork/vendor，`--locked`，禁止本机路径 |
+| 无自动 failover | 节点故障中断 | v1 接受；自动 failover 不属于 v1 |
 
 ---
 
-## 23. 关键决策
+## 22. 关键决策
 
 | # | 决策 | 理由 | 备选 |
 |---|---|---|---|
@@ -1178,25 +1589,15 @@ data/
 | D10 | 本地优先，远程后置 | 先稳定单机数据面 | 一开始分布式 |
 | D11 | 自更新 = drain+restart+replay | Rust 无稳定热加载 | 热补丁/动态库 |
 | D12 | v1 不做自动 failover | 避免假共识/脑裂 | lease + 共识 |
+| D13 | 规范会话模型照搬 grok 的 `ConversationItem` 语义 | 不丢 reasoning/hosted tool/图片；减少两套模型漂移 | 继续扩 `ChatMessage` |
+| D14 | 未知 provider 字段进 `ProviderState` 原样回传 | 多协议可回放；adapter 可独立升级 | 只保留中立字段 |
+| D15 | adapter 单次请求，重试归 TurnWorker | 避免隐藏重试/重复输出；turn 层可观测 | 用 `SamplerActor` 重试 |
+| D16 | 能力预检 + 显式降级 | 不支持的能力不会静默丢或 400 | 先发请求再看错误 |
+| D17 | 依赖只允许 pin git/fork 或 vendor | 换机器可构建；可审计 | 本机 path / 跟随 main |
 
 ---
 
-## 24. 开放问题
-
-这些不阻塞 M0/M1，但需要在对应阶段拍板：
-
-1. **默认存储**：per-session 分段文件 vs 单 WAL（SQLite/redb）？先用接口 + 基准决定。
-2. **A2A gRPC binding**：M3 只做 JSON-RPC/SSE，gRPC 是否 M5 后？
-3. **多租户**：v1 是否只做单租户 + 预留字段？
-4. **Code mode 信任级别**：模型生成脚本默认 in-process 还是 subprocess？
-5. **Agent 升级 UX**：active session 是否允许显式升级，还是只能新 Session？
-6. **远程放置**：v1 只支持显式 placement，还是自动选择？
-7. **UI 技术栈**：只定事件契约，前端框架后定。
-8. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
-
----
-
-## 25. 附录
+## 23. 附录
 
 ### A. Turn 状态迁移
 
@@ -1275,19 +1676,6 @@ max_steps = 50
 max_tool_calls = 100
 turn_timeout_secs = 1800
 ```
-
-### F. 最小可运行切片
-
-M0/M1 只做：
-
-1. `core` 的 Turn/Event/Outcome；
-2. `SessionActor + SessionWriter + TurnWorker`；
-3. `openbot-model-grok` 的 Responses 后端；
-4. `shell` + `apply_patch`；
-5. SSE + 最小 UI；
-6. 取消/审批/重连/恢复测试。
-
-Bot、A2A、MCP、skills、code mode、远程 actor 都在之后。
 
 ---
 

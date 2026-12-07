@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use openbot_model::{
-    ChatMessage, ChatRole, ModelConfig, ModelEvent, ModelProtocol, ModelRequest, ToolChoice,
-    ToolDefinition,
+    DeltaChannel, ModelConfig, ModelEvent, ModelItem, ModelProtocol, ModelProvider, ModelRequest,
+    SamplingParams, ToolChoice, ToolDefinition,
 };
 use openbot_model_grok::GrokModel;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 const DEFAULT_PROMPT: &str = "用一句中文介绍你自己。";
 const DEFAULT_MODEL: &str = "deepseek-flash";
@@ -50,11 +51,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.max_tokens
     );
 
+    let mut items = Vec::new();
+    if let Some(system) = args.system.clone() {
+        items.push(ModelItem::system(system));
+    }
+    items.push(ModelItem::user(args.prompt.clone()));
+
     let request = ModelRequest {
-        system: args.system.clone(),
-        messages: vec![ChatMessage::new(ChatRole::User, args.prompt.clone())],
+        items,
         tools: if args.tool_demo {
-            vec![ToolDefinition {
+            vec![ToolDefinition::Function {
                 name: "get_weather".to_string(),
                 description: Some("Get the current weather for a city.".to_string()),
                 parameters: json!({
@@ -67,63 +73,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Vec::new()
         },
         tool_choice: args.tool_demo.then_some(ToolChoice::Auto),
-        max_tokens: Some(args.max_tokens),
-        temperature: args.temperature,
+        params: SamplingParams {
+            max_tokens: Some(args.max_tokens),
+            temperature: args.temperature,
+            ..SamplingParams::default()
+        },
+        ..ModelRequest::default()
     };
 
     let started = Instant::now();
-    let mut stream = model.stream(request).await?;
+    let mut stream = model.stream(request, CancellationToken::new()).await?;
     let mut printed_text = false;
     let mut failed = false;
 
     while let Some(event) = stream.next().await {
         match event {
-            ModelEvent::Started => eprintln!("[started]"),
-            ModelEvent::FirstToken => {
-                eprintln!("[first token +{}ms]", started.elapsed().as_millis())
+            ModelEvent::Started { .. } => eprintln!("[started]"),
+            ModelEvent::ResponseStarted { message_id, .. } => {
+                eprintln!("[response started: {message_id:?}]")
             }
-            ModelEvent::TextDelta(text) => {
-                print!("{text}");
-                io::stdout().flush()?;
-                printed_text = true;
-            }
-            ModelEvent::ReasoningDelta(text) if args.show_reasoning => {
-                eprint!("{text}");
-            }
-            ModelEvent::ReasoningDelta(_) => {}
-            ModelEvent::ReasoningCompleted { .. } => {
-                if args.show_reasoning {
-                    eprintln!("\n[reasoning completed]");
+            ModelEvent::Delta {
+                channel,
+                text,
+                part_index,
+                ..
+            } => match channel {
+                DeltaChannel::Text => {
+                    print!("{text}");
+                    io::stdout().flush()?;
+                    printed_text = true;
+                }
+                DeltaChannel::Reasoning if args.show_reasoning => eprint!("{text}"),
+                DeltaChannel::Reasoning => {}
+                DeltaChannel::Narration => eprint!("[narration:{part_index}] {text}"),
+            },
+            ModelEvent::ToolCallDelta { name, .. } => {
+                if let Some(name) = name {
+                    eprintln!("\n[tool call delta: {name}]");
                 }
             }
-            ModelEvent::ToolCallDelta { name, .. } => {
-                eprintln!("\n[tool call delta: {}]", name.as_deref().unwrap_or("?"));
+            ModelEvent::BackendToolCallStarted { name, .. } => {
+                eprintln!("\n[backend tool started: {name}]");
             }
-            ModelEvent::Retrying {
-                attempt,
-                max_retries,
-                reason,
-            } => {
-                eprintln!("\n[retry {attempt}/{max_retries}] {reason}");
+            ModelEvent::BackendToolCallCompleted { name, .. } => {
+                eprintln!("\n[backend tool completed: {name}]");
             }
-            ModelEvent::Completed {
-                text,
-                tool_calls,
-                usage,
-                stop_reason,
-            } => {
-                if !printed_text && !text.is_empty() {
-                    print!("{text}");
+            ModelEvent::Diagnostic { kind, .. } => {
+                if args.show_reasoning {
+                    eprintln!("\n[diagnostic: {kind:?}]");
+                }
+            }
+            ModelEvent::Completed { response } => {
+                if !printed_text {
+                    print!("{}", response.assistant_text());
                 }
                 println!();
                 eprintln!(
                     "[completed +{}ms] stop={:?} tool_calls={} usage={:?}",
                     started.elapsed().as_millis(),
-                    stop_reason,
-                    tool_calls.len(),
-                    usage
+                    response.stop,
+                    response.tool_calls().len(),
+                    response.usage
                 );
-                for call in tool_calls {
+                for call in response.tool_calls() {
                     eprintln!(
                         "  tool_call id={} name={} args={}",
                         call.id, call.name, call.arguments
@@ -131,14 +143,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 break;
             }
-            ModelEvent::Failed {
-                message,
-                retryable,
-                status_code,
-            } => {
+            ModelEvent::Failed { error } => {
                 eprintln!(
-                    "\n[failed +{}ms] status={status_code:?} retryable={retryable}: {message}",
-                    started.elapsed().as_millis()
+                    "\n[failed +{}ms] kind={:?} phase={:?} retryable={}: {}",
+                    started.elapsed().as_millis(),
+                    error.kind,
+                    error.phase,
+                    error.retryable,
+                    error.message
                 );
                 failed = true;
                 break;
