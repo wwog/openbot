@@ -2241,6 +2241,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 [[package]]
 name = "xai-circuit-breaker"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "log",
 ]
@@ -2248,6 +2249,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-auth"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -2257,6 +2259,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-compaction"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2269,6 +2272,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-extra-ca"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
@@ -2281,6 +2285,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-sampler"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "async-openai",
  "async-stream",
@@ -2308,6 +2313,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-sampling-types"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "async-openai",
  "chrono",
@@ -2327,6 +2333,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-version"
 version = "1.0.45"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "semver",
 ]
@@ -2334,6 +2341,7 @@ dependencies = [
 [[package]]
 name = "xai-tool-types"
 version = "0.1.0"
+source = "git+https://github.com/xai-org/grok-build?rev=2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8#2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8"
 dependencies = [
  "schemars",
  "serde",
