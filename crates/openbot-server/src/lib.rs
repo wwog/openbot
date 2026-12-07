@@ -4,6 +4,7 @@
 pub mod config;
 pub mod mcp_tools;
 pub mod mock_provider;
+pub mod prompt;
 pub mod providers;
 pub mod supervisord;
 

@@ -710,7 +710,7 @@ fn spawn_ensure(
 ) {
     let client_key = spec.client_key.clone();
     tokio::spawn(async move {
-        let result = create_session(&deps, &session_id, &spec, agent).await;
+        let result = create_session(&supervisor, &deps, &session_id, &spec, agent).await;
         let _ = supervisor
             .tell(EnsureDone {
                 key,
@@ -722,6 +722,7 @@ fn spawn_ensure(
 }
 
 async fn create_session(
+    supervisor: &ActorRef<SupervisorActor>,
     deps: &SupervisorDeps,
     session_id: &SessionId,
     spec: &SessionSpec,
@@ -744,6 +745,20 @@ async fn create_session(
         created_at_ms: info.created_at_ms,
     };
     deps.records.put(&record).await?;
+    let depth = spec
+        .metadata
+        .get(crate::subagent::SPAWN_DEPTH_KEY)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let host = Arc::new(crate::subagent::ActorToolHost::new(
+        supervisor.clone(),
+        session_id.clone(),
+        spec.agent.clone(),
+        spec.cwd.clone(),
+        depth,
+        agent.spec.limits.max_spawn_depth,
+        deps.log.clone(),
+    ));
     let actor = SessionActor::spawn(SessionInit {
         id: session_id.clone(),
         spec: spec.clone(),
@@ -756,6 +771,8 @@ async fn create_session(
             interrupted: recovered.interrupted,
         },
         config: deps.config.clone(),
+        host: Some(host),
+        depth,
     });
     Ok((info, actor))
 }

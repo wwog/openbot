@@ -3276,6 +3276,7 @@ name = "openbot-tools"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "libc",
  "openbot-core",
  "openbot-model",
  "serde",

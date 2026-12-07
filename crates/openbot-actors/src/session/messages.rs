@@ -170,7 +170,7 @@ pub struct ApprovalRequest {
 /// 审批等待句柄；receiver 在 resolve/timeout/取消时结束。
 pub struct ApprovalWait {
     pub approval_id: ApprovalId,
-    pub decision: tokio::sync::oneshot::Receiver<ApprovalDecision>,
+    pub decision: tokio::sync::oneshot::Receiver<super::approvals::ApprovalOutcome>,
 }
 
 /// Session 命令错误；网关映射 404/409/500。

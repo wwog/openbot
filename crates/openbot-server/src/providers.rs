@@ -8,13 +8,13 @@ use std::time::Duration;
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_core::{
     AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, CodeModePolicy, McpServerRef,
-    ModelRef, PromptPlan, SkillPolicy, ToolPolicy,
+    ModelRef, PromptPlan, SecurityProfile, SkillPolicy, ToolPolicy,
 };
 use openbot_js::{CodeMode, CodeModeConfig, EXEC_TOOL_NAME, ToolRegistryBridge, exec_tool};
 use openbot_model::{ModelConfig, ModelProvider};
 use openbot_model_grok::GrokModel;
 use openbot_skills::SkillIndex;
-use openbot_tools::{ApplyPatchTool, ShellTool, ToolRegistry};
+use openbot_tools::{ShellTool, ToolRegistry, register_codex_tools};
 
 use crate::config::ServerConfig;
 use crate::mcp_tools::{McpStartupReport, McpToolConnector, StdioMcpConnector, register_mcp_tools};
@@ -81,15 +81,14 @@ pub struct BuiltTools {
     pub mcp: McpStartupReport,
 }
 
-/// 内置工具集；shell 与 apply_patch 共用 session cwd。
+/// 内置工具集：codex 默认工具 + 兼容旧配置的 `shell`。
 fn builtin_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
+    register_codex_tools(&mut registry).expect("codex default tool names are unique");
+    // 旧配置仍可能写 `OPENBOT_TOOLS=shell,...`；不默认暴露，但保持可解析。
     registry
         .register(Arc::new(ShellTool::new()))
         .expect("shell tool name is unique");
-    registry
-        .register(Arc::new(ApplyPatchTool::new()))
-        .expect("apply_patch tool name is unique");
     registry
 }
 
@@ -236,12 +235,28 @@ fn model_ref(config: &ServerConfig) -> ModelRef {
 /// 纯函数构造规范；测试可复用。
 #[must_use]
 pub fn agent_spec(config: &ServerConfig, model: ModelRef) -> AgentSpec {
+    let security = SecurityProfile {
+        sandbox: config.sandbox,
+        network: config.network,
+        network_allow: config.network_allow.clone(),
+        writable_roots: config.writable_roots.clone(),
+        readable_roots: Vec::new(),
+        unreadable_globs: config.unreadable_globs.clone(),
+        max_processes: config.max_processes,
+        max_memory_mb: config.max_memory_mb,
+        cpu_seconds: config.cpu_seconds,
+    };
+    let mut system = vec![config.system_prompt.clone()];
+    system.push(crate::prompt::permissions_instructions(
+        &security,
+        &config.approval,
+    ));
     AgentSpec::new(
         AgentId::from_string(config.agent_id.clone()),
         config.agent_version,
         model,
         PromptPlan {
-            system: vec![config.system_prompt.clone()],
+            system,
             project_instructions: None,
         },
     )
@@ -260,11 +275,13 @@ pub fn agent_spec(config: &ServerConfig, model: ModelRef) -> AgentSpec {
         enabled: config.code_mode,
         tools: config.code_mode_tools.clone(),
     })
+    .with_security(security)
     .with_limits(AgentLimits {
         max_steps: config.max_steps,
         max_tool_calls: config.max_tool_calls,
         turn_timeout_ms: config.turn_timeout_ms,
         max_output_tokens: config.max_output_tokens,
+        max_spawn_depth: config.max_spawn_depth,
     })
 }
 

@@ -77,6 +77,13 @@ pub struct AgentLimits {
     pub max_tool_calls: u32,
     pub turn_timeout_ms: u64,
     pub max_output_tokens: u32,
+    /// 子代理最大嵌套深度；根会话 depth=0，默认只允许一层子代理（对齐 codex）。
+    #[serde(default = "default_max_spawn_depth")]
+    pub max_spawn_depth: u32,
+}
+
+fn default_max_spawn_depth() -> u32 {
+    1
 }
 
 impl Default for AgentLimits {
@@ -86,6 +93,7 @@ impl Default for AgentLimits {
             max_tool_calls: 100,
             turn_timeout_ms: 30 * 60 * 1000,
             max_output_tokens: 8192,
+            max_spawn_depth: default_max_spawn_depth(),
         }
     }
 }
@@ -100,11 +108,31 @@ pub enum SandboxMode {
     DangerFullAccess,
 }
 
-/// 安全画像；v1 只带沙箱模式和网络开关。
+/// 安全画像；字段语义对齐 codex 的 SandboxPolicy。
+/// `writable_roots` 是 workspace 之外的额外可写目录；空表示只写 cwd。
+/// `network` 对应 codex 的 NetworkSandboxPolicy：false = restricted，true = enabled。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityProfile {
     pub sandbox: SandboxMode,
+    /// false = 无网络；true + 空 allowlist = 全网络；true + allowlist = 仅代理允许的域名。
     pub network: bool,
+    #[serde(default)]
+    pub network_allow: Vec<String>,
+    #[serde(default)]
+    pub writable_roots: Vec<PathBuf>,
+    /// 只读工具也允许访问的额外目录（例如只读挂载）。
+    #[serde(default)]
+    pub readable_roots: Vec<PathBuf>,
+    /// 默认只读、按 glob 拒绝的路径；用于收敛“全盘读”。
+    #[serde(default)]
+    pub unreadable_globs: Vec<String>,
+    /// 0 表示不限制。
+    #[serde(default)]
+    pub max_processes: u64,
+    #[serde(default)]
+    pub max_memory_mb: u64,
+    #[serde(default)]
+    pub cpu_seconds: u64,
 }
 
 impl Default for SecurityProfile {
@@ -112,7 +140,28 @@ impl Default for SecurityProfile {
         Self {
             sandbox: SandboxMode::WorkspaceWrite,
             network: false,
+            network_allow: Vec::new(),
+            writable_roots: Vec::new(),
+            readable_roots: Vec::new(),
+            unreadable_globs: Vec::new(),
+            max_processes: 0,
+            max_memory_mb: 0,
+            cpu_seconds: 0,
         }
+    }
+}
+
+impl SecurityProfile {
+    /// 所有显式配置的可写根；cwd 由工具在运行时补上。
+    #[must_use]
+    pub fn explicit_writable_roots(&self) -> &[PathBuf] {
+        &self.writable_roots
+    }
+
+    /// 网络是否收紧到 allowlist 代理。
+    #[must_use]
+    pub fn network_allowlisted(&self) -> bool {
+        self.network && !self.network_allow.is_empty()
     }
 }
 

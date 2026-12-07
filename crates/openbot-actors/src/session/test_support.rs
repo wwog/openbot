@@ -99,6 +99,8 @@ pub(crate) async fn harness_with(
         clock: Arc::new(openbot_core::SystemClock),
         recovery,
         config,
+        host: None,
+        depth: 0,
     });
     Harness {
         _dir: dir,

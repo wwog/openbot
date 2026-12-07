@@ -774,10 +774,28 @@ EventEnvelope {
 ### 11.2 沙箱
 
 - 模式：`ReadOnly | WorkspaceWrite | DangerFullAccess`（对齐 codex 语义）。
-- 约束：cwd、路径 allowlist、env scrub、网络策略、进程数/CPU/内存/时间。
-- Shell 工具：可执行 allowlist；命令解析用于风险分级，不作为唯一安全边界。
-- 写操作：workspace 外默认拒绝；需要审批或显式权限。
-- 跨平台：macOS seatbelt、Linux landlock/namespace、Windows job object。
+- 约束：cwd、`writable_roots`、env scrub、网络策略（默认 restricted）、进程时间。
+- `exec_command`：macOS seatbelt、Linux bubblewrap；缺后端时 fail closed，除非显式
+  `danger_full_access`。`write_stdin` 的进程会话按 session scope 命名，不能跨会话续接。
+- `apply_patch`：`read_only` 下拒绝；路径按规范化后的父目录检查，symlink 逃逸拒绝。
+- 提权：`sandbox_permissions=require_escalated` 或 `with_additional_permissions` 必须审批；
+  `request_permissions` 的批准结果是 **session 级**的，合并进后续所有工具的 `SecurityProfile`
+  （exec_command 的沙箱、apply_patch 的允许根、view_image 的读取根），不会每条命令重新申请。
+- Windows 尚未实现 sandbox；跨平台默认值是 `DangerFullAccess` 之外时 fail closed。
+
+沙箱能力矩阵（当前实现）：
+
+| 能力 | macOS（seatbelt） | Linux（bwrap） | 状态 |
+|---|---|---|---|
+| 文件写 allowlist | `subpath` + writable root 锚点保护 | 只读 / + `--bind` | 已实现 |
+| 文件读 | 全盘可读，敏感目录 deny | `--ro-bind / /` | 粗粒度 |
+| 网络 | 默认 deny；enabled 时全开 | `--unshare-net` | 无域名白名单/代理 |
+| 进程退出清理 | `kill_on_drop` 只杀直接子进程 | `--die-with-parent` | 孙进程可能残留 |
+| CPU/内存/进程数限额 | 无 | 无 | 未实现 |
+| in-process 工具 | apply_patch 只做路径规范化；无 OS 沙箱 | 同左 | 依赖路径检查 |
+| Windows | 未实现 | — | fail closed |
+| Unix socket allowlist | 无 | 无 | 未实现 |
+| env scrub | 白名单 PATH/HOME/LANG/TERM/USER/SHELL/TMPDIR | 同左 | 已实现 |
 
 ### 11.3 审批
 
@@ -785,6 +803,8 @@ EventEnvelope {
 - 风险输入：命令、路径、网络、写、删除、密钥、MCP 工具。
 - 超时 deny；取消时无 resolver；审批审计不可篡改。
 - UI 必须展示参数摘要和风险；不能只显示“允许/拒绝”。
+- `request_user_input` 复用审批：一次审批承载 1–3 个问题，reason 承载回答；审批卡提供文本输入。
+- `ApprovalPolicy::Never` 下显式提权（request_permissions/sandbox_permissions）直接拒绝，不静默执行。
 
 ### 11.4 密钥与数据
 
@@ -1371,9 +1391,14 @@ enum ModelErrorKind {
 
 | codex-rs | OpenBot |
 |---|---|
-| `tools::ToolSpec`（Function/Namespace/Freeform/ToolSearch/WebSearch） | `openbot-tools` 同构 |
-| `apply-patch` Freeform + Lark grammar + JSON fallback | `openbot-tools::apply_patch` |
-| `prompts`（model_instructions/update_plan/permissions/compact/review/multi_agent/guardian） | `openbot-prompts` 组合式 |
+| `tools::ToolSpec`（Function/Namespace/Freeform/ToolSearch/WebSearch） | `openbot-model::ToolDefinition` 同构；adapter 不支持时显式降级 |
+| `core/tools/handlers/shell_spec.rs`（exec_command/write_stdin） | `openbot-tools::exec_command`：同一参数名、默认 yield、session_id 续接 |
+| `apply-patch` Freeform + Lark grammar + JSON fallback | `openbot-tools::apply_patch`：codex 语法、顺序应用、`A/M/D` 输出 |
+| `core/tools/handlers/{plan,view_image,request_user_input,permissions}` | `openbot-tools::{plan,view_image,user_input,permissions}` |
+| `core/tools/handlers/multi_agents*` + `agent/registry` depth | `openbot-tools::multi_agent` + `openbot-actors::subagent::ActorToolHost`；`max_spawn_depth` |
+| `sandboxing/seatbelt*`、`linux-sandbox` | `openbot-tools::security`：macOS seatbelt、Linux bwrap；网络默认 restricted |
+| `protocol/src/prompts/base_instructions/default.md` | `openbot-server/src/prompts/codex_default.md`（逐字） |
+| `prompts/templates/permissions/*` | `openbot-server/src/prompt.rs` 组合 sandbox/approval 文本 |
 | `code-mode` + `v8-poc` | `openbot-js` boa，接口对齐 |
 | `rmcp-client` | `openbot-mcp` |
 | `skills` | `openbot-skills` |
@@ -1386,6 +1411,15 @@ enum ModelErrorKind {
 - 提示词和 schema 用 golden test 锁版本；升级必须显式 diff。
 - 模型族差异：OpenAI freeform 工具在 Anthropic 上降级为 JSON function schema。
 - 不复制 codex 的内部架构；只对齐对外契约。
+
+已知偏差（实现层，不改变对外契约）：
+
+- grok conversation adapter 没有 custom-tool wire 形态，`apply_patch` 的 Freeform 定义在发送前
+  降级为 `{"input": string}`；工具执行同时接受原始文本、`input` 和旧 `patch` 字段。
+- `request_user_input` 复用审批通道：一次审批承载全部问题，`reason` 承载回答；不新增 durable
+  事件/schema 版本。UI 只在审批卡多一个文本框。
+- `update_plan` 校验并记录计划，但暂不投影到独立 UI 面板。
+- Linux 沙箱依赖系统 `bwrap`；缺失时 fail closed，需显式 `danger_full_access` 才能运行命令。
 
 ---
 
@@ -1676,14 +1710,16 @@ extra_headers = { "anthropic-version" = "2023-06-01" }
 [agents.coder]
 model = "openai/gpt-5.1-codex"
 prompt = "codex"
-tools = ["shell", "apply_patch", "update_plan", "view_image"]
+tools = ["exec_command", "write_stdin", "apply_patch", "update_plan", "view_image", "spawn_agent", "send_input", "wait_agent", "close_agent"]
 sandbox = "workspace-write"
-approval = "on-risk"
+network = "restricted"
+approval = "on-request"
 
 [limits]
 max_steps = 50
 max_tool_calls = 100
 turn_timeout_secs = 1800
+max_spawn_depth = 1
 ```
 
 ---

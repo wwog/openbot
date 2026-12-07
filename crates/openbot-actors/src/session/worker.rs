@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use kameo::actor::ActorRef;
 use openbot_core::{
-    ApprovalDecision, IncompleteReason, RiskLevel, SessionId, Turn, TurnError, TurnErrorKind,
-    TurnOutcome, TurnState,
+    ApprovalDecision, ApprovalPolicy, IncompleteReason, RiskLevel, SessionId, Turn, TurnError,
+    TurnErrorKind, TurnOutcome, TurnState,
 };
 use openbot_model::{ModelResponse, ModelToolCall, StopReason};
 use openbot_tools::{ToolContext, ToolOutput};
@@ -87,6 +87,8 @@ pub struct TurnWorker {
     pub(crate) cwd: PathBuf,
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     pub(crate) config: WorkerConfig,
+    pub(crate) host: Option<Arc<dyn openbot_tools::ToolHost>>,
+    pub(crate) depth: u32,
 }
 
 impl TurnWorker {
@@ -102,6 +104,8 @@ impl TurnWorker {
         cwd: PathBuf,
         cancel: tokio_util::sync::CancellationToken,
         config: WorkerConfig,
+        host: Option<Arc<dyn openbot_tools::ToolHost>>,
+        depth: u32,
     ) -> Self {
         Self {
             session_id,
@@ -113,6 +117,8 @@ impl TurnWorker {
             cwd,
             cancel,
             config,
+            host,
+            depth,
         }
     }
 
@@ -202,7 +208,14 @@ impl TurnWorker {
             }
             self.turn.record_tool_call();
 
-            let parsed = serde_json::from_str::<serde_json::Value>(&call.arguments);
+            let parsed = match serde_json::from_str::<serde_json::Value>(&call.arguments) {
+                Ok(value) => Ok(value),
+                // freeform 工具（apply_patch）的 arguments 就是原始文本，不是 JSON。
+                Err(_) if call.name == "apply_patch" => {
+                    Ok(serde_json::Value::String(call.arguments.clone()))
+                }
+                Err(error) => Err(error),
+            };
             let args = match &parsed {
                 Ok(value) => value.clone(),
                 Err(_) => serde_json::Value::Null,
@@ -211,7 +224,61 @@ impl TurnWorker {
             let risk = tool
                 .as_ref()
                 .map_or(RiskLevel::High, |tool| tool.risk(&args));
-            let requires_approval = self.agent.spec.tools.approval.requires(&call.name, risk);
+            let sandbox_mode = args
+                .get("sandbox_permissions")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("use_default");
+            let escalated = call.name == "exec_command" && sandbox_mode == "require_escalated";
+            let additional =
+                call.name == "exec_command" && sandbox_mode == "with_additional_permissions";
+            let additional_satisfied = additional
+                && args
+                    .get("additional_permissions")
+                    .is_some_and(|permissions| {
+                        self.host
+                            .as_ref()
+                            .is_some_and(|host| host.permissions_satisfied(permissions))
+                    });
+            let permissions_request = call.name == "request_permissions";
+            let permissions_satisfied = permissions_request
+                && args.get("permissions").is_some_and(|permissions| {
+                    self.host
+                        .as_ref()
+                        .is_some_and(|host| host.permissions_satisfied(permissions))
+                });
+            // 已被 session 级授权覆盖的请求不再重复审批。
+            let grant_satisfied = permissions_satisfied || additional_satisfied;
+            let explicit_permission_request = escalated || (additional && !additional_satisfied);
+            let mut requires_approval = self.agent.spec.tools.approval.requires(&call.name, risk)
+                || (permissions_request && !permissions_satisfied)
+                || call.name == "request_user_input"
+                || explicit_permission_request;
+            if grant_satisfied && self.agent.spec.tools.approval != ApprovalPolicy::Always {
+                requires_approval = false;
+            }
+            if self.agent.spec.tools.approval == ApprovalPolicy::Never
+                && !grant_satisfied
+                && (permissions_request || escalated || additional)
+            {
+                let output = ToolOutput::error(
+                    "permission escalation is disabled by approval policy `never`",
+                );
+                self.report(WorkerReport::ToolResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    parts: output.parts.clone(),
+                    is_error: true,
+                    duration_ms: 0,
+                    truncated: false,
+                })
+                .await;
+                self.history.push(openbot_model::ModelItem::ToolResult {
+                    tool_call_id: call.id,
+                    parts: output.parts,
+                    is_error: true,
+                });
+                continue;
+            }
             self.report(WorkerReport::ToolCallRequested {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
@@ -224,19 +291,19 @@ impl TurnWorker {
             // 耗时只统计工具执行本身；审批等待单独由 ApprovalRequested/Resolved 事件体现，
             // 否则 UI 会把用户思考时间误读成工具性能。
             let mut duration_ms = 0_u64;
-            let output = if requires_approval {
+            let output = if call.name == "request_user_input" {
+                self.execute_user_input(&call, &args).await
+            } else if requires_approval {
                 let summary = summarize_arguments(&call.arguments);
                 match self.request_approval(&call, risk, summary).await {
-                    Some(ApprovalDecision::Approve) => {
+                    Some(outcome) if outcome.decision == ApprovalDecision::Approve => {
                         let started = Instant::now();
                         let output = self.execute_tool(&call, args, &parsed).await;
                         duration_ms =
                             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                         output
                     }
-                    Some(ApprovalDecision::Deny) => {
-                        ToolOutput::error("tool call denied by approval policy")
-                    }
+                    Some(_) => ToolOutput::error("tool call denied by approval policy"),
                     None => return false,
                 }
             } else {
@@ -272,9 +339,19 @@ impl TurnWorker {
         if let Err(error) = parsed {
             return ToolOutput::error(format!("invalid tool arguments: {error}"));
         }
+        // request_permissions 的 session 级授权对所有工具生效，而不只是 exec_command。
+        let security = self.host.as_ref().map_or_else(
+            || self.agent.spec.security.clone(),
+            |host| host.effective_security(&self.agent.spec.security),
+        );
         let ctx = ToolContext {
             cwd: self.cwd.clone(),
             cancel: self.cancel.child_token(),
+            security,
+            host: self.host.clone(),
+            depth: self.depth,
+            max_spawn_depth: self.agent.spec.limits.max_spawn_depth,
+            scope: self.session_id.as_str().to_owned(),
         };
         self.publish_tool_progress(&call.id, format!("正在执行 {}…", call.name));
         match self.agent.tools.execute(&call.name, ctx, args).await {
@@ -284,12 +361,81 @@ impl TurnWorker {
         }
     }
 
+    /// request_user_input 复用审批通道：一次审批承载全部问题，reason 例外承载回答。
+    /// 这样不新增 durable 事件和 schema 版本；UI 只需在审批卡里提供文本框。
+    async fn execute_user_input(
+        &mut self,
+        call: &ModelToolCall,
+        args: &serde_json::Value,
+    ) -> ToolOutput {
+        let Some(questions) = args.get("questions").and_then(serde_json::Value::as_array) else {
+            return ToolOutput::error("questions must be an array");
+        };
+        if questions.is_empty() || questions.len() > 3 {
+            return ToolOutput::error("questions must contain 1 to 3 items");
+        }
+        let mut summary =
+            String::from("请回答以下问题；多题时在理由中填写 JSON，例如 {\"q1\":\"...\"}\n");
+        for question in questions {
+            let header = question
+                .get("header")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let text = question
+                .get("question")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            summary.push_str(&format!("\n[{header}] {text}"));
+            if let Some(options) = question
+                .get("options")
+                .and_then(serde_json::Value::as_array)
+            {
+                for (index, option) in options.iter().enumerate() {
+                    let label = option
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    summary.push_str(&format!("\n  {}. {label}", index + 1));
+                }
+            }
+        }
+        let Some(outcome) = self.request_approval(call, RiskLevel::Low, summary).await else {
+            return ToolOutput::error("user input was cancelled");
+        };
+        if outcome.decision != ApprovalDecision::Approve {
+            return ToolOutput::error("user declined to answer");
+        }
+        let answer = outcome.reason.unwrap_or_default();
+        let parsed = serde_json::from_str::<serde_json::Value>(&answer)
+            .ok()
+            .filter(serde_json::Value::is_object);
+        let answers = if let Some(parsed) = parsed {
+            parsed
+        } else {
+            let mut map = serde_json::Map::new();
+            for (index, question) in questions.iter().enumerate() {
+                if let Some(id) = question.get("id").and_then(serde_json::Value::as_str) {
+                    map.insert(
+                        id.to_owned(),
+                        serde_json::Value::String(if index == 0 {
+                            answer.clone()
+                        } else {
+                            String::new()
+                        }),
+                    );
+                }
+            }
+            serde_json::Value::Object(map)
+        };
+        ToolOutput::text(serde_json::json!({ "answers": answers }).to_string())
+    }
+
     async fn request_approval(
         &mut self,
         call: &ModelToolCall,
         risk: RiskLevel,
         summary: String,
-    ) -> Option<ApprovalDecision> {
+    ) -> Option<super::approvals::ApprovalOutcome> {
         let request = ApprovalRequest {
             turn_id: self.turn.id().clone(),
             epoch: self.turn.epoch(),

@@ -91,3 +91,29 @@ fn code_mode_name_lists_and_unset_bool_are_parsed() {
     assert!(parse_name_list(" , ").is_empty());
     assert!(!parse_bool("OPENBOT_TEST_UNSET_CODE_MODE_9F2", false).unwrap());
 }
+
+#[test]
+fn sandbox_aliases_and_path_lists_are_parsed() {
+    assert_eq!(parse_sandbox("read_only"), Some(SandboxMode::ReadOnly));
+    assert_eq!(
+        parse_sandbox("workspace-write"),
+        Some(SandboxMode::WorkspaceWrite)
+    );
+    assert_eq!(
+        parse_sandbox("danger-full-access"),
+        Some(SandboxMode::DangerFullAccess)
+    );
+    assert_eq!(parse_sandbox("chroot"), None);
+    assert!(parse_path_list("").is_empty());
+    assert_eq!(
+        parse_path_list("/tmp/a, ./b"),
+        vec![PathBuf::from("/tmp/a"), PathBuf::from("./b")]
+    );
+}
+
+#[test]
+fn codex_approval_aliases_map_to_on_risk() {
+    for raw in ["on_request", "on-request", "untrusted", "on_failure"] {
+        assert_eq!(parse_approval(raw), Some(ApprovalPolicy::OnRisk), "{raw}");
+    }
+}

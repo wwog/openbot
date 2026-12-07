@@ -86,7 +86,7 @@ fn spec_content_hash_is_golden() {
     let spec = spec();
     assert_eq!(
         spec.content_hash,
-        "dd3cb9069d3ad28115be5463c6a6b4a106bcc97149e965b7645eeace327ce80f"
+        "a5316e86db69a0c5be8609ec974e5a8a9967b8cdfacf010a84235fc7423394ff"
     );
 }
 

@@ -532,6 +532,15 @@
     box.append(el('div', 'summary', data.summary || ''));
     const deadline = new Date(data.deadline_ms || Date.now()).toLocaleTimeString();
     box.append(el('div', 'tiny', `超时 ${deadline}，默认拒绝`));
+    let answer = null;
+    if (data.tool_name === 'request_user_input') {
+      answer = el('input', null, null);
+      answer.type = 'text';
+      answer.placeholder = '输入回答；多题时使用 JSON，如 {"q1":"..."}';
+      answer.dataset.testid = 'user-input-answer';
+      answer.style.cssText = 'width:100%;margin-top:8px;background:#11151c;color:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 9px;';
+      box.append(answer);
+    }
     const actions = el('div', 'actions');
     const allow = el('button', 'ok', '允许');
     allow.dataset.testid = 'approve-button';
@@ -539,8 +548,8 @@
     const deny = el('button', 'danger', '拒绝');
     deny.dataset.testid = 'deny-button';
     deny.dataset.approvalId = data.approval_id;
-    allow.onclick = () => decide(data.approval_id, 'approve', box, actions);
-    deny.onclick = () => decide(data.approval_id, 'deny', box, actions);
+    allow.onclick = () => decide(data.approval_id, 'approve', box, actions, answer);
+    deny.onclick = () => decide(data.approval_id, 'deny', box, actions, null);
     actions.append(allow, deny);
     box.append(actions);
     item.tools.append(box);
@@ -548,12 +557,15 @@
     scroll();
   }
 
-  async function decide(approvalId, decision, box, actions) {
+  async function decide(approvalId, decision, box, actions, answer) {
     actions.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    const reason = decision === 'deny'
+      ? '用户拒绝'
+      : (answer && answer.value.trim() ? answer.value.trim() : null);
     try {
       const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/approvals/${encodeURIComponent(approvalId)}`, {
         method: 'POST',
-        body: JSON.stringify({ decision, reason: decision === 'deny' ? '用户拒绝' : null }),
+        body: JSON.stringify({ decision, reason }),
       });
       if (!ack.resolved) {
         box.classList.add('resolved');

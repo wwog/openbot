@@ -717,3 +717,67 @@ async fn duplicate_client_msg_id_is_idempotent() {
     );
     assert_eq!(harness.model.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn request_user_input_uses_approval_reason_as_answer() {
+    let call = openbot_model::ModelToolCall {
+        id: "call_input".to_owned(),
+        name: "request_user_input".to_owned(),
+        arguments: serde_json::json!({
+            "questions": [{
+                "id": "color",
+                "header": "Color",
+                "question": "Which color?",
+                "options": [
+                    { "label": "Blue (Recommended)", "description": "calm" },
+                    { "label": "Red", "description": "bold" }
+                ]
+            }]
+        })
+        .to_string(),
+    };
+    let harness = harness(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![call])),
+            FakeExchange::completed(response_with_text("done")),
+        ],
+        ApprovalPolicy::Never,
+        fast_config(),
+    )
+    .await;
+    let mut rx = harness.bus.subscribe();
+    send(&harness, "ask me").await;
+    let events = collect_until(&mut rx, &harness.session_id, |event| {
+        matches!(event.payload, EventPayload::ApprovalRequested { .. })
+    })
+    .await;
+    let EventPayload::ApprovalRequested {
+        approval_id,
+        tool_name,
+        summary,
+        ..
+    } = &events.last().expect("approval").payload
+    else {
+        panic!("expected approval");
+    };
+    assert_eq!(tool_name, "request_user_input");
+    assert!(summary.contains("Which color?"));
+    harness
+        .actor
+        .ask(ResolveRequest {
+            approval_id: approval_id.clone(),
+            decision: openbot_core::ApprovalDecision::Approve,
+            reason: Some("blue".to_owned()),
+        })
+        .await
+        .expect("resolve")
+        .result
+        .expect("resolve result");
+    let rest = collect_until(&mut rx, &harness.session_id, is_terminal).await;
+    assert!(rest.iter().any(|event| matches!(
+        &event.payload,
+        EventPayload::ToolResult { is_error: false, parts, .. }
+            if parts.iter().any(|part| matches!(part, openbot_model::ContentPart::Text(text)
+                if text.contains("\"color\"") && text.contains("blue")))
+    )));
+}

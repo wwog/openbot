@@ -26,6 +26,8 @@ use openbot_tools::ToolRegistry;
 use super::*;
 use crate::bot::{BotActorConfig, BotBus, BotEvent, Ingest};
 use crate::session::{EnqueueTurn, QueryRequest, WorkerConfig};
+use crate::subagent::ActorToolHost;
+use openbot_tools::{ForkTurns, SpawnAgentRequest, ToolHost};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -773,4 +775,103 @@ async fn placement_rejects_unknown_node_and_surfaces_remote_errors() {
         .result
         .expect_err("remote error");
     assert!(matches!(error, SupervisorError::Node(message) if message.contains("offline")));
+}
+
+#[tokio::test]
+async fn subagent_host_spawns_child_session_and_enforces_depth() {
+    let fixture = fixture(vec![FakeExchange::completed(response_with_text(
+        "child done",
+    ))])
+    .await;
+    let parent = ensure(&fixture, "subagent-parent").await;
+    let host = ActorToolHost::new(
+        fixture.supervisor.clone(),
+        parent.session_id.clone(),
+        fixture.agent.clone(),
+        fixture._dir.path().to_path_buf(),
+        0,
+        1,
+        fixture.log.clone(),
+    );
+    let spawned = host
+        .spawn_agent(SpawnAgentRequest {
+            task_name: "child".to_owned(),
+            message: "do the work".to_owned(),
+            fork_turns: ForkTurns::None,
+        })
+        .await
+        .expect("spawn");
+    assert_eq!(spawned.depth, 1);
+    assert_eq!(spawned.task_name, "child");
+
+    let waited = host
+        .wait_agent(std::slice::from_ref(&spawned.task_name), 5_000)
+        .await
+        .expect("wait");
+    let status = waited.statuses.get("child").expect("status");
+    assert_eq!(status.status, "completed");
+    assert_eq!(status.final_message.as_deref(), Some("child done"));
+
+    let deep = ActorToolHost::new(
+        fixture.supervisor.clone(),
+        parent.session_id.clone(),
+        fixture.agent.clone(),
+        fixture._dir.path().to_path_buf(),
+        1,
+        1,
+        fixture.log.clone(),
+    );
+    let error = deep
+        .spawn_agent(SpawnAgentRequest {
+            task_name: "too-deep".to_owned(),
+            message: "nope".to_owned(),
+            fork_turns: ForkTurns::None,
+        })
+        .await
+        .expect_err("depth limit");
+    assert!(error.to_string().contains("depth limit"));
+}
+
+#[tokio::test]
+async fn request_permissions_grants_persist_for_later_commands() {
+    let fixture = fixture(Vec::new()).await;
+    let parent = ensure(&fixture, "permissions-parent").await;
+    let host = ActorToolHost::new(
+        fixture.supervisor.clone(),
+        parent.session_id.clone(),
+        fixture.agent.clone(),
+        fixture._dir.path().to_path_buf(),
+        0,
+        1,
+        fixture.log.clone(),
+    );
+    let base = openbot_core::SecurityProfile::default();
+    let before = host.effective_security(&base);
+    assert!(!before.network);
+    assert!(before.writable_roots.is_empty());
+
+    host.request_permissions(serde_json::json!({
+        "network": { "enabled": true },
+        "file_system": { "write": ["/tmp/granted"], "read": ["/tmp/readable"] }
+    }))
+    .await
+    .expect("grant");
+
+    let after = host.effective_security(&base);
+    assert!(after.network);
+    assert_eq!(
+        after.writable_roots,
+        vec![std::path::PathBuf::from("/tmp/granted")]
+    );
+    assert_eq!(
+        after.readable_roots,
+        vec![std::path::PathBuf::from("/tmp/readable")]
+    );
+    assert!(host.permissions_satisfied(&serde_json::json!({
+        "network": { "enabled": true },
+        "file_system": { "write": ["/tmp/granted/subdir"] }
+    })));
+    assert!(!host.permissions_satisfied(&serde_json::json!({
+        "file_system": { "write": ["/tmp/other"] }
+    })));
 }

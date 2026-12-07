@@ -41,6 +41,7 @@ axum = "0.8"
 futures-util = "0.3"
 indexmap = "2"
 kameo = { version = "0.22", features = ["remote"] }
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"

@@ -140,7 +140,10 @@ impl Message<ResolveRequest> for SessionActor {
         msg: ResolveRequest,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.approvals.resolve(&msg.approval_id, msg.decision) {
+        if !self
+            .approvals
+            .resolve(&msg.approval_id, msg.decision, msg.reason.clone())
+        {
             return ResolveReply {
                 result: Ok(ResolveAck { resolved: false }),
             };

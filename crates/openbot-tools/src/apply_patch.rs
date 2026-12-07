@@ -1,17 +1,34 @@
 //! apply_patch 工具：解析 codex patch 语法后在 workspace 内落盘。
-//! 先规划所有改动（读取/校验/匹配），再执行写入，避免坏 hunk 写一半。
-//! 只做工作区边界检查；symlink 逃逸由后续 sandbox/runtime 处理。
+//! 与 codex 一致：按 hunk 顺序应用，失败不会回滚已完成的前序 hunk。
+//! 只做工作区边界检查；symlink 逃逸由 sandbox/runtime 处理。
 
-use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use openbot_core::RiskLevel;
+use openbot_model::ToolDefinition;
 use serde_json::{Value, json};
 
 use crate::patch_parser::{Hunk, UpdateChunk, parse_patch};
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
+
+/// codex 的 apply_patch 是 FREEFORM 工具；这里保存 Lark 语法供支持 custom tool 的 provider 使用。
+pub const APPLY_PATCH_LARK_GRAMMAR: &str = r#"start: begin_patch hunk+ end_patch
+begin_patch: "*** Begin Patch" LF
+end_patch: "*** End Patch" LF?
+hunk: add_hunk | delete_hunk | update_hunk
+add_hunk: "*** Add File: " filename LF add_line+
+delete_hunk: "*** Delete File: " filename LF
+update_hunk: "*** Update File: " filename LF change_move? change?
+filename: /(.+)/
+add_line: "+" /(.*)/ LF -> line
+change_move: "*** Move to: " filename LF
+change: (change_context | change_line)+ eof_line?
+change_context: ("@@" | "@@ " /(.+)/) LF
+change_line: ("+" | "-" | " ") /(.*)/ LF
+eof_line: "*** End of File" LF
+%import common.LF"#;
 
 /// apply_patch 工具。
 pub struct ApplyPatchTool {
@@ -40,18 +57,30 @@ impl Tool for ApplyPatchTool {
     }
 
     fn description(&self) -> &str {
-        "Apply a codex-style patch (*** Begin Patch ... *** End Patch) to files in the workspace."
+        "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
     }
 
     fn parameters(&self) -> Value {
+        // provider 不支持 freeform 时，adapter 会降级成这个 JSON 形状。
         json!({
             "type": "object",
             "properties": {
-                "patch": { "type": "string", "description": "Patch text using the codex apply_patch grammar" }
+                "input": {
+                    "type": "string",
+                    "description": "Raw patch text using the *** Begin Patch ... *** End Patch grammar."
+                }
             },
-            "required": ["patch"],
+            "required": ["input"],
             "additionalProperties": false
         })
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::Freeform {
+            name: self.name().to_owned(),
+            description: Some(self.description().to_owned()),
+            format: APPLY_PATCH_LARK_GRAMMAR.to_owned(),
+        }
     }
 
     fn risk(&self, _args: &Value) -> RiskLevel {
@@ -63,69 +92,58 @@ impl Tool for ApplyPatchTool {
     }
 
     async fn execute(&self, ctx: ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let patch = args
-            .get("patch")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::InvalidArgs("patch is required".into()))?;
+        if ctx.security.sandbox == openbot_core::SandboxMode::ReadOnly {
+            return Err(ToolError::InvalidArgs(
+                "apply_patch is disabled by sandbox mode `read-only`".into(),
+            ));
+        }
+        let patch = patch_argument(&args)?;
         let hunks =
             parse_patch(patch).map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
-        let planned = plan_changes(&ctx.cwd, hunks).await?;
-        let summary = apply_changes(planned).await?;
-        Ok(ToolOutput::text(summary))
+        apply_hunks(&ctx.cwd, &ctx.security, hunks).await
     }
 }
 
-#[derive(Debug)]
-enum PlannedChange {
-    Add {
-        path: PathBuf,
-        contents: String,
-    },
-    Delete {
-        path: PathBuf,
-    },
-    Update {
-        path: PathBuf,
-        contents: String,
-        move_to: Option<PathBuf>,
-    },
+/// 同时接受 freeform 原始文本、`{"input": ...}` 和旧的 `{"patch": ...}`。
+fn patch_argument(args: &Value) -> Result<&str, ToolError> {
+    if let Some(text) = args.as_str() {
+        return Ok(text);
+    }
+    args.get("input")
+        .or_else(|| args.get("patch"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::InvalidArgs("patch input is required".into()))
 }
 
-async fn plan_changes(cwd: &Path, hunks: Vec<Hunk>) -> Result<Vec<PlannedChange>, ToolError> {
-    let mut planned = Vec::with_capacity(hunks.len());
-    let mut seen = HashSet::new();
+/// 按 hunk 顺序应用；与 codex 一样不做事务回滚。
+async fn apply_hunks(
+    cwd: &Path,
+    security: &openbot_core::SecurityProfile,
+    hunks: Vec<Hunk>,
+) -> Result<ToolOutput, ToolError> {
+    let mut summary = Vec::new();
     for hunk in hunks {
         match hunk {
             Hunk::AddFile { path, contents } => {
-                let path = safe_path(cwd, &path)?;
-                ensure_unique(&mut seen, &path)?;
-                if tokio::fs::try_exists(&path).await.map_err(io_error)? {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "add file failed: {} already exists",
-                        display_relative(cwd, &path)
-                    )));
-                }
-                planned.push(PlannedChange::Add { path, contents });
+                let display = path.clone();
+                let path = safe_path(cwd, security, &path).await?;
+                crate::patch_io::write(&path, contents.as_bytes(), true).map_err(io_error)?;
+                summary.push(format!("A {}", display.display()));
             }
             Hunk::DeleteFile { path } => {
-                let path = safe_path(cwd, &path)?;
-                ensure_unique(&mut seen, &path)?;
-                if !tokio::fs::try_exists(&path).await.map_err(io_error)? {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "delete file failed: {} does not exist",
-                        display_relative(cwd, &path)
-                    )));
-                }
-                planned.push(PlannedChange::Delete { path });
+                let display = path.clone();
+                let path = safe_path(cwd, security, &path).await?;
+                crate::patch_io::remove_file(&path).map_err(io_error)?;
+                summary.push(format!("D {}", display.display()));
             }
             Hunk::UpdateFile {
                 path,
                 move_to,
                 chunks,
             } => {
-                let path = safe_path(cwd, &path)?;
-                ensure_unique(&mut seen, &path)?;
-                let original = tokio::fs::read_to_string(&path).await.map_err(|error| {
+                let display = path.clone();
+                let path = safe_path(cwd, security, &path).await?;
+                let original = crate::patch_io::read_to_string(&path).map_err(|error| {
                     ToolError::InvalidArgs(format!(
                         "update file failed: cannot read {}: {error}",
                         display_relative(cwd, &path)
@@ -137,101 +155,106 @@ async fn plan_changes(cwd: &Path, hunks: Vec<Hunk>) -> Result<Vec<PlannedChange>
                         display_relative(cwd, &path)
                     ))
                 })?;
-                let move_to = if let Some(target) = move_to {
-                    let target = safe_path(cwd, &target)?;
-                    ensure_unique(&mut seen, &target)?;
-                    if target != path && tokio::fs::try_exists(&target).await.map_err(io_error)? {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "move target {} already exists",
-                            display_relative(cwd, &target)
-                        )));
-                    }
-                    Some(target)
-                } else {
-                    None
-                };
-                planned.push(PlannedChange::Update {
-                    path,
-                    contents,
-                    move_to,
-                });
-            }
-        }
-    }
-    Ok(planned)
-}
-
-async fn apply_changes(planned: Vec<PlannedChange>) -> Result<String, ToolError> {
-    let mut added = 0;
-    let mut updated = 0;
-    let mut deleted = 0;
-    for change in planned {
-        match change {
-            PlannedChange::Add { path, contents } => {
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
-                }
-                tokio::fs::write(&path, contents).await.map_err(io_error)?;
-                added += 1;
-            }
-            PlannedChange::Delete { path } => {
-                tokio::fs::remove_file(&path).await.map_err(io_error)?;
-                deleted += 1;
-            }
-            PlannedChange::Update {
-                path,
-                contents,
-                move_to,
-            } => {
                 if let Some(target) = move_to {
-                    if let Some(parent) = target.parent() {
-                        tokio::fs::create_dir_all(parent).await.map_err(io_error)?;
-                    }
-                    tokio::fs::write(&target, contents)
-                        .await
+                    let target_display = target.clone();
+                    let target = safe_path(cwd, security, &target).await?;
+                    crate::patch_io::write(&target, contents.as_bytes(), true)
                         .map_err(io_error)?;
-                    tokio::fs::remove_file(&path).await.map_err(io_error)?;
+                    crate::patch_io::remove_file(&path).map_err(io_error)?;
+                    summary.push(format!("M {}", target_display.display()));
                 } else {
-                    tokio::fs::write(&path, contents).await.map_err(io_error)?;
+                    crate::patch_io::write(&path, contents.as_bytes(), false)
+                        .map_err(io_error)?;
+                    summary.push(format!("M {}", display.display()));
                 }
-                updated += 1;
             }
         }
     }
-    Ok(format!(
-        "Applied patch: {added} added, {updated} updated, {deleted} deleted"
-    ))
+    Ok(ToolOutput::text(format!(
+        "Success. Updated the following files:\n{}\n",
+        summary.join("\n")
+    )))
 }
 
-fn ensure_unique(seen: &mut HashSet<PathBuf>, path: &Path) -> Result<(), ToolError> {
-    if !seen.insert(path.to_path_buf()) {
-        return Err(ToolError::InvalidArgs(format!(
-            "patch touches the same path more than once: {}",
-            path.display()
-        )));
+async fn safe_path(
+    cwd: &Path,
+    security: &openbot_core::SecurityProfile,
+    path: &Path,
+) -> Result<PathBuf, ToolError> {
+    if path.as_os_str().is_empty() {
+        return Err(ToolError::InvalidArgs("patch path is empty".into()));
     }
-    Ok(())
-}
-
-fn safe_path(cwd: &Path, path: &Path) -> Result<PathBuf, ToolError> {
-    if path.as_os_str().is_empty() || path.is_absolute() {
-        return Err(ToolError::InvalidArgs(format!(
-            "patch path must be relative: {}",
-            path.display()
-        )));
-    }
-    if path.components().any(|component| {
-        matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        )
-    }) {
+    if !path.is_absolute()
+        && path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
         return Err(ToolError::InvalidArgs(format!(
             "patch path escapes the workspace: {}",
             path.display()
         )));
     }
-    Ok(cwd.join(path))
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    // 允许写尚未创建的文件，但已有的路径分量（含 symlink 目标）必须落在允许根内。
+    let resolved = resolve_existing_or_parent(&candidate, path).await?;
+    let mut roots =
+        vec![tokio::fs::canonicalize(cwd).await.map_err(|error| {
+            ToolError::InvalidArgs(format!("workspace is not readable: {error}"))
+        })?];
+    for root in security.explicit_writable_roots() {
+        if let Ok(root) = tokio::fs::canonicalize(root).await {
+            roots.push(root);
+        }
+    }
+    if roots.iter().any(|root| resolved.starts_with(root)) {
+        Ok(resolved)
+    } else {
+        Err(ToolError::InvalidArgs(format!(
+            "patch path must be inside the workspace or writable_roots: {}",
+            path.display()
+        )))
+    }
+}
+
+/// 规范化最近的已存在祖先，再把尚未创建的后缀拼回去。
+async fn resolve_existing_or_parent(
+    candidate: &Path,
+    display: &Path,
+) -> Result<PathBuf, ToolError> {
+    let mut ancestor = candidate;
+    let mut tail = Vec::new();
+    loop {
+        if tokio::fs::symlink_metadata(ancestor).await.is_ok() {
+            break;
+        }
+        let Some(name) = ancestor.file_name() else {
+            return Err(ToolError::InvalidArgs(format!(
+                "patch path escapes the workspace: {}",
+                display.display()
+            )));
+        };
+        tail.push(name.to_owned());
+        ancestor = ancestor.parent().ok_or_else(|| {
+            ToolError::InvalidArgs(format!(
+                "patch path escapes the workspace: {}",
+                display.display()
+            ))
+        })?;
+    }
+    let mut resolved = tokio::fs::canonicalize(ancestor)
+        .await
+        .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
+    for component in tail.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 fn display_relative(cwd: &Path, path: &Path) -> String {

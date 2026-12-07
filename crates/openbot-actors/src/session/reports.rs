@@ -211,10 +211,11 @@ impl Message<ApprovalTimedOut> for SessionActor {
         msg: ApprovalTimedOut,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self
-            .approvals
-            .resolve(&msg.approval_id, ApprovalDecision::Deny)
-        {
+        if !self.approvals.resolve(
+            &msg.approval_id,
+            ApprovalDecision::Deny,
+            Some("approval timed out".to_owned()),
+        ) {
             return;
         }
         if let Some(active) = self.state.active.as_mut() {

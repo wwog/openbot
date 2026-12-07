@@ -53,6 +53,10 @@ pub struct SessionInit {
     pub clock: Arc<dyn Clock>,
     pub recovery: RecoveredSession,
     pub config: SessionConfig,
+    /// 子代理/用户输入宿主；直接嵌入测试可为 None。
+    pub host: Option<Arc<dyn openbot_tools::ToolHost>>,
+    /// 当前会话嵌套深度；由 Supervisor 从 SessionSpec metadata 恢复。
+    pub depth: u32,
 }
 
 /// worker 的 durable 回报。
@@ -121,6 +125,8 @@ pub struct SessionActor {
     pub(crate) accepted: HashMap<openbot_core::ClientMsgId, super::messages::Accepted>,
     pub(crate) self_ref: ActorRef<Self>,
     pub(crate) config: SessionConfig,
+    pub(crate) host: Option<Arc<dyn openbot_tools::ToolHost>>,
+    pub(crate) depth: u32,
 }
 
 impl Actor for SessionActor {
@@ -159,6 +165,8 @@ impl Actor for SessionActor {
             accepted: HashMap::new(),
             self_ref: actor_ref,
             config: init.config,
+            host: init.host,
+            depth: init.depth,
         };
         actor.bootstrap(interrupted);
         Ok(actor)

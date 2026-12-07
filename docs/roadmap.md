@@ -4,12 +4,13 @@
 
 ## 0. 当前状态（2026-12-07）
 
-M0 + M1 + M2 + M3 + M4 + M5 已落地：
+M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 已落地：
 
 - `openbot-core`：类型化 id、AgentSpec/SessionSpec、durable 事件、Turn 状态机、TurnOutcome、审批策略。
 - `openbot-model` + `openbot-model-grok`：协议层（此前已完成）。
 - `openbot-store`：每 session append-only JSONL、seq 连续性校验、尾部半条截断恢复、目录记录。
-- `openbot-tools`：Tool 契约、registry、`shell`、`apply_patch`、超时/取消/panic 隔离/输出截断。
+- `openbot-tools`：Tool 契约、registry、超时/取消/panic 隔离/输出截断；codex 工具集
+  `exec_command`/`write_stdin`/`apply_patch`/`update_plan`/`view_image`/子代理/权限；seatbelt/bwrap 沙箱。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker、审批 resolver、恢复。
 - `openbot-gateway`：HTTP + SSE + 内嵌最小 UI；`id=seq`、`Last-Event-ID`、lagged 断开回放。
 - `openbot-server`：组合根、env 配置、bin。
@@ -36,7 +37,8 @@ M0 + M1 + M2 + M3 + M4 + M5 已落地：
 
 - `cargo fmt --all --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过。
-- `cargo test --workspace`：309 passed（含 8 个 server/进程端到端、19 个 a2a、13 个 gateway、78 个 actors、6 个 memory、22 个 store、41 个 core、golden 契约）。
+- `cargo test --workspace`：517 passed（含 server/进程端到端、a2a、gateway、actors 子代理/用户输入、
+  seatbelt 写入边界、apply_patch 顺序/覆盖、工具 golden schema）。
 - 微基准（本机 release）：turn 全迁移 73.1 ns/op；事件 serde 往返 731.9 ns/op。
 - 本机 HTTP 粗测：创建 session p99 1.23ms（60 次）；in-process `Accepted` p99 1.16ms（测试 `enqueue_accepted_p99_stays_within_memory_slo`）。
 - 未实现 `Strict` 模式（commit 后才 Accepted）；当前是 Balanced：Accepted 先于 durable commit。
@@ -272,6 +274,45 @@ M6 已知边界（不阻塞下一阶段）：
 - UI 扩展仍待做：Bot 专用聊天、MCP/skills 管理页、artifact/reasoning 全文、多会话并发视图；
   `packages/app` React 宿主仍是占位。
 
+## 2.6 M7 清单与边界（codex 工具层对齐）
+
+已完成：
+
+- 工具命名/参数/描述对齐 codex：`exec_command`、`write_stdin`、`apply_patch`（Freeform +
+  Lark grammar）、`update_plan`、`view_image`、`request_user_input`、`request_permissions`。
+- `apply_patch` 语义对齐 codex：hunk 顺序应用、Add 覆盖、Move 覆盖目标、输出
+  `Success. Updated the following files:` + `A/M/D`；接受原始 freeform、`input`、旧 `patch` 字段。
+- `exec_command`：codex 参数（`cmd/workdir/tty/yield_time_ms/max_output_tokens/shell/login/
+  sandbox_permissions/justification/prefix_rule`）；未结束时返回 `session_id`，`write_stdin`
+  增量续接；输出 JSON 含 `wall_time_seconds/output/exit_code/session_id`。
+- 沙箱：`SecurityProfile` 增加 `writable_roots/readable_roots`；macOS seatbelt、Linux bwrap；
+  `read_only` 禁止 apply_patch，`workspace_write` 只写 cwd/roots/临时目录；网络默认 restricted。
+- 提权：`require_escalated` 与 `request_permissions` 强制审批，`ApprovalPolicy::Never`
+  下直接拒绝；批准后本次命令脱离沙箱或合并额外权限。
+- 子代理：`spawn_agent/send_input/wait_agent/close_agent` 创建真实 child session；
+  `SessionSpec.metadata` 携带 parent/depth，`AgentLimits.max_spawn_depth` 默认 1；
+  `wait_agent` 从 child SessionLog 读取终态和 final message。
+- `request_user_input` 复用审批通道：一次审批承载 1–3 个问题，`reason` 承载回答；
+  审批卡新增回答输入框。
+- 系统提示词：`openbot-server/src/prompts/codex_default.md` 逐字复用 codex default；
+  sandbox/approval 文本按 codex permissions 模板组合。
+- 测试：exec_command 输出/退出码/中断续接/取消、seatbelt 写入边界、apply_patch 覆盖/顺序、
+  工具 golden schema、子代理真实 child session + 深度门禁、request_user_input 回答回填、
+  prompt 组合。
+
+M7 已知边界：
+
+- grok conversation adapter 没有 custom-tool wire；`apply_patch` 在发送前降级为
+  `{"input": string}`，不是 OpenAI Responses 的 custom tool 形态。
+- adapter 不支持 namespace 原样下发；多代理/用户输入工具使用扁平名（`spawn_agent` 等），
+  不暴露 `multi_agent_v1__spawn_agent` 这类拍平后的名字。
+- `update_plan` 不落独立 UI 面板；只校验并交给 host。
+- Linux 沙箱要求系统 `bwrap`，缺失时命令 fail closed。
+- `request_permissions` 只有二元审批（全部批准/拒绝），没有 codex 的子集授权 UI；
+  批准后是 session 级授权，后续命令不再重复申请。
+- `apply_patch` 已支持 cwd 与 `writable_roots` 内的绝对路径；仍只是路径检查，不是 OS 沙箱。
+- 子代理 `fork_turns=all` 以父会话文本上下文前缀近似，不复制 provider 内部 thread items。
+
 ## 3. 架构偏差（需在后续阶段收敛）
 
 | 偏差 | 现状 | 收敛计划 |
@@ -294,6 +335,7 @@ M6 已知边界（不阻塞下一阶段）：
 | M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
 | M5 | kameo remote + NodeActor + EventSink（显式 placement 与远端命令/事件代理已完成） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
 | M6 | MCP + skills + boa code mode + 完整 UI（MCP/skills/code mode 接线、UI 最小切片已完成；UI 扩展待做） | 降级/预算终止可测；安全测试通过 |
+| M7 | codex 工具层对齐（已完成）：exec_command/write_stdin、freeform apply_patch、plan/view_image、子代理、权限、seatbelt/bwrap、codex prompt | 工具 schema golden、沙箱写入边界、子代理真实 session + 深度门禁 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 

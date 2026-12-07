@@ -17,10 +17,21 @@ async fn first_resolve_wins_and_late_resolve_is_noop() {
     let receiver = registry.insert(info("appr_1", 100));
     assert!(registry.resolve(
         &ApprovalId::from_string("appr_1"),
-        ApprovalDecision::Approve
+        ApprovalDecision::Approve,
+        Some("answer".to_owned())
     ));
-    assert_eq!(receiver.await.expect("decision"), ApprovalDecision::Approve);
-    assert!(!registry.resolve(&ApprovalId::from_string("appr_1"), ApprovalDecision::Deny));
+    assert_eq!(
+        receiver.await.expect("decision"),
+        ApprovalOutcome {
+            decision: ApprovalDecision::Approve,
+            reason: Some("answer".to_owned())
+        }
+    );
+    assert!(!registry.resolve(
+        &ApprovalId::from_string("appr_1"),
+        ApprovalDecision::Deny,
+        None
+    ));
     assert!(registry.is_empty());
 }
 

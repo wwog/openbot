@@ -6,4 +6,5 @@ pub mod bot;
 pub mod bus;
 pub mod node;
 pub mod session;
+pub mod subagent;
 pub mod supervisor;

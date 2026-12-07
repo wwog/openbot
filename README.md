@@ -72,7 +72,11 @@ OPENBOT_MODEL=deepseek-chat
 OPENBOT_API_BASE=https://api.deepseek.com
 OPENBOT_MODEL_PROTOCOL=chat_completions   # chat_completions | messages | responses
 OPENBOT_API_KEY_ENV=DEEPSEEK_API_KEY
-OPENBOT_TOOLS=shell,apply_patch
+OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,update_plan,view_image,spawn_agent,send_input,wait_agent,close_agent,request_user_input,request_permissions
+OPENBOT_SANDBOX=workspace_write           # read_only | workspace_write | danger_full_access
+OPENBOT_NETWORK=0                         # 1 时沙箱内允许网络；默认 restricted
+OPENBOT_WRITABLE_ROOTS=                   # 逗号分隔；workspace 之外的额外可写目录
+OPENBOT_MAX_SPAWN_DEPTH=1                 # 子代理最大嵌套深度；根会话 depth=0
 OPENBOT_MCP_SERVERS=                      # JSON 数组，见下
 OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
 OPENBOT_SKILLS_DIR=                       # 逗号分隔的 skill root；需同时启用 load_skill
@@ -93,11 +97,29 @@ OPENBOT_REMOTE_LISTEN=                    # 例如 /ip4/127.0.0.1/tcp/0
 OPENBOT_REMOTE_LEASE_MS=15000
 ```
 
+内置工具与 codex 对齐（schema/描述/参数逐字保留）：
+
+| 工具 | 作用 |
+|---|---|
+| `exec_command` | 沙箱内执行命令；`yield_time_ms` 未结束时返回 `session_id` |
+| `write_stdin` | 向运行中的会话写 stdin 并轮询增量输出 |
+| `apply_patch` | FREEFORM codex patch；不支持 freeform 的 provider 降级为 `{"input": "..."}` |
+| `update_plan` | 计划步骤与唯一 `in_progress` 校验 |
+| `view_image` | 读取 workspace 内图片并以 base64 交给模型 |
+| `spawn_agent` / `send_input` / `wait_agent` / `close_agent` | 真实子 session；嵌套深度由 `OPENBOT_MAX_SPAWN_DEPTH` 限制 |
+| `request_user_input` | 通过审批卡提问，回答写入审批 reason 并按 question id 返回 |
+| `request_permissions` | 显式申请额外 network/file_system 权限；始终走审批 |
+
+`shell` 仅保留给旧配置，不在默认工具集中。沙箱：macOS 使用 seatbelt，Linux 使用
+bubblewrap；`workspace_write` 只允许写 cwd、`OPENBOT_WRITABLE_ROOTS` 和临时目录，
+网络默认关闭。`danger_full_access` 必须在配置中显式选择，`exec_command` 的
+`sandbox_permissions=require_escalated` 也会先经过审批。
+
 MCP server 配置示例（`OPENBOT_MCP_SERVERS` 是 JSON 数组，工具名进入 `OPENBOT_TOOLS`）：
 
 ```bash
 export OPENBOT_MCP_SERVERS='[{"name":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"],"env_from_parent":["MCP_TOKEN"]}]'
-export OPENBOT_TOOLS=shell,apply_patch,mcp__filesystem__read_file
+export OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,mcp__filesystem__read_file
 ```
 
 `env_from_parent` 只保存变量名，值从 server 进程环境读取；MCP 子进程默认只继承
@@ -116,7 +138,7 @@ server 启动期接线：
 
 ```bash
 export OPENBOT_SKILLS_DIR=skills
-export OPENBOT_TOOLS=shell,apply_patch,load_skill
+export OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,load_skill
 ```
 
 `OPENBOT_SKILLS_DIR` 扫描结果进入 `AgentSpec.skills` → `ResolvedAgent.skills`；

@@ -18,9 +18,16 @@ pub struct ApprovalInfo {
     pub deadline_ms: u64,
 }
 
+/// 审批结果；`reason` 在 request_user_input 场景承载用户回答。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalOutcome {
+    pub decision: ApprovalDecision,
+    pub reason: Option<String>,
+}
+
 struct PendingApproval {
     info: ApprovalInfo,
-    sender: oneshot::Sender<ApprovalDecision>,
+    sender: oneshot::Sender<ApprovalOutcome>,
 }
 
 /// 每个 session 一份；只在 actor 内使用。
@@ -36,7 +43,7 @@ impl ApprovalRegistry {
     }
 
     /// 注册一个审批并返回 worker 等待的 receiver。
-    pub fn insert(&mut self, info: ApprovalInfo) -> oneshot::Receiver<ApprovalDecision> {
+    pub fn insert(&mut self, info: ApprovalInfo) -> oneshot::Receiver<ApprovalOutcome> {
         let (sender, receiver) = oneshot::channel();
         self.entries
             .insert(info.approval_id.clone(), PendingApproval { info, sender });
@@ -44,11 +51,16 @@ impl ApprovalRegistry {
     }
 
     /// first wins；返回 true 表示本次决定生效。send 失败（worker 已退出）仍视为已消费。
-    pub fn resolve(&mut self, id: &ApprovalId, decision: ApprovalDecision) -> bool {
+    pub fn resolve(
+        &mut self,
+        id: &ApprovalId,
+        decision: ApprovalDecision,
+        reason: Option<String>,
+    ) -> bool {
         let Some(pending) = self.entries.remove(id) else {
             return false;
         };
-        let _ = pending.sender.send(decision);
+        let _ = pending.sender.send(ApprovalOutcome { decision, reason });
         true
     }
 

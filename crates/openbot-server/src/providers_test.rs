@@ -34,6 +34,15 @@ fn config() -> ServerConfig {
         code_mode: false,
         code_mode_tools: Vec::new(),
         approval: ApprovalPolicy::OnRisk,
+        sandbox: openbot_core::SandboxMode::DangerFullAccess,
+        network: true,
+        network_allow: Vec::new(),
+        unreadable_globs: Vec::new(),
+        max_processes: 0,
+        max_memory_mb: 0,
+        cpu_seconds: 0,
+        writable_roots: Vec::new(),
+        max_spawn_depth: 1,
         max_steps: 3,
         max_tool_calls: 4,
         max_output_tokens: 128,
@@ -122,7 +131,14 @@ fn agent_spec_carries_limits_tool_policy_mcp_and_skills() {
     assert_eq!(spec.limits.max_tool_calls, 4);
     assert!(spec.tools.allows("shell"));
     assert!(!spec.tools.allows("unknown"));
-    assert_eq!(spec.prompt.system, vec!["be precise".to_owned()]);
+    assert_eq!(spec.prompt.system[0], "be precise");
+    assert!(spec.prompt.system[1].contains("danger-full-access"));
+    assert_eq!(spec.limits.max_spawn_depth, 1);
+    assert_eq!(
+        spec.security.sandbox,
+        openbot_core::SandboxMode::DangerFullAccess
+    );
+    assert!(spec.security.network);
     assert_eq!(spec.mcp, config.mcp_servers);
     assert_eq!(spec.skills.roots, config.skill_roots);
     assert!(spec.skills.is_configured());

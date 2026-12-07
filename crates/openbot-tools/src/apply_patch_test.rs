@@ -19,7 +19,7 @@ async fn add_file_creates_parent_directories() {
     )
     .await
     .expect("apply");
-    assert!(output.text_content().contains("1 added"));
+    assert!(output.text_content().contains("A src/lib.rs"));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("src/lib.rs")).expect("read"),
         "pub fn one() {}\npub fn two() {}\n"
@@ -122,28 +122,58 @@ async fn context_mismatch_leaves_file_untouched() {
 }
 
 #[tokio::test]
-async fn adding_an_existing_file_is_rejected() {
+async fn adding_an_existing_file_overwrites_like_codex() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("exists.txt"), "already").expect("write");
-    let err = run(
+    run(
         dir.path(),
         "*** Begin Patch\n*** Add File: exists.txt\n+new\n*** End Patch\n",
     )
     .await
-    .expect_err("exists");
-    assert!(matches!(err, ToolError::InvalidArgs(_)));
+    .expect("overwrite");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("exists.txt")).expect("read"),
+        "new\n"
+    );
 }
 
 #[tokio::test]
-async fn same_path_twice_is_rejected() {
+async fn same_path_twice_applies_in_order() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let err = run(
+    let output = run(
         dir.path(),
         "*** Begin Patch\n*** Add File: a.txt\n+one\n*** Add File: a.txt\n+two\n*** End Patch\n",
     )
     .await
-    .expect_err("duplicate path");
-    assert!(matches!(err, ToolError::InvalidArgs(_)));
+    .expect("apply");
+    assert_eq!(output.text_content().matches("A a.txt").count(), 2);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+        "two\n"
+    );
+}
+
+#[tokio::test]
+async fn accepts_raw_freeform_and_input_object() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    ApplyPatchTool::new()
+        .execute(
+            ctx(dir.path()),
+            serde_json::Value::String(
+                "*** Begin Patch\n*** Add File: raw.txt\n+raw\n*** End Patch\n".to_owned(),
+            ),
+        )
+        .await
+        .expect("raw");
+    ApplyPatchTool::new()
+        .execute(
+            ctx(dir.path()),
+            json!({ "input": "*** Begin Patch\n*** Add File: input.txt\n+input\n*** End Patch\n" }),
+        )
+        .await
+        .expect("input");
+    assert!(dir.path().join("raw.txt").exists());
+    assert!(dir.path().join("input.txt").exists());
 }
 
 #[tokio::test]
@@ -163,21 +193,58 @@ async fn end_of_file_mismatch_is_rejected() {
 
 #[test]
 fn apply_patch_schema_is_golden() {
-    let definition = ApplyPatchTool::new().definition();
+    let value = serde_json::to_value(ApplyPatchTool::new().definition()).expect("schema");
+    assert_eq!(value["type"], "freeform");
+    assert_eq!(value["name"], "apply_patch");
     assert_eq!(
-        serde_json::to_value(definition).expect("schema"),
-        json!({
-            "type": "function",
-            "name": "apply_patch",
-            "description": "Apply a codex-style patch (*** Begin Patch ... *** End Patch) to files in the workspace.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "patch": { "type": "string", "description": "Patch text using the codex apply_patch grammar" }
-                },
-                "required": ["patch"],
-                "additionalProperties": false
-            }
-        })
+        value["description"],
+        "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
     );
+    let format = value["format"].as_str().expect("grammar");
+    assert!(format.starts_with("start: begin_patch hunk+ end_patch"));
+    assert!(format.contains("change_move: \"*** Move to: \" filename LF"));
+}
+
+#[tokio::test]
+async fn absolute_paths_are_allowed_under_writable_roots() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let granted = tempfile::tempdir().expect("granted");
+    let target = granted.path().join("granted.txt");
+    let context = ToolContext::new(workspace.path()).with_security(openbot_core::SecurityProfile {
+        writable_roots: vec![granted.path().to_path_buf()],
+        ..openbot_core::SecurityProfile::default()
+    });
+    ApplyPatchTool::new()
+        .execute(
+            context,
+            json!({
+                "input": format!(
+                    "*** Begin Patch\n*** Add File: {}\n+granted\n*** End Patch\n",
+                    target.display()
+                )
+            }),
+        )
+        .await
+        .expect("granted root");
+    assert_eq!(std::fs::read_to_string(&target).expect("read"), "granted\n");
+}
+
+#[tokio::test]
+async fn absolute_paths_outside_allowed_roots_are_rejected() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let target = outside.path().join("no.txt");
+    let error = ApplyPatchTool::new()
+        .execute(
+            ToolContext::new(workspace.path()),
+            json!({
+                "input": format!(
+                    "*** Begin Patch\n*** Add File: {}\n+nope\n*** End Patch\n",
+                    target.display()
+                )
+            }),
+        )
+        .await
+        .expect_err("outside");
+    assert!(error.to_string().contains("workspace or writable_roots"));
 }

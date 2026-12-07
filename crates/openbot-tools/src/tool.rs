@@ -3,19 +3,42 @@
 //! 不负责审批等待和并发调度；registry/worker 负责。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use openbot_core::RiskLevel;
+use openbot_core::{RiskLevel, SecurityProfile};
 use openbot_model::{ContentPart, ToolDefinition};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::host::ToolHost;
+
 /// 执行上下文；cwd 已由 session/spec 固定。
-#[derive(Clone, Debug)]
+/// `security` 是本次调用的沙箱/网络画像；`host` 只在 actor 接线后可用（子代理、用户输入）。
+#[derive(Clone)]
 pub struct ToolContext {
     pub cwd: PathBuf,
     pub cancel: CancellationToken,
+    pub security: SecurityProfile,
+    pub host: Option<Arc<dyn ToolHost>>,
+    /// 当前会话的嵌套深度；根会话为 0。
+    pub depth: u32,
+    /// AgentSpec 允许的最大嵌套深度；子代理工具在本地先拒绝超限。
+    pub max_spawn_depth: u32,
+    /// 进程会话命名空间；exec_command 的 session_id 只在同一 scope 内可续接。
+    pub scope: String,
+}
+
+impl std::fmt::Debug for ToolContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolContext")
+            .field("cwd", &self.cwd)
+            .field("security", &self.security)
+            .field("host", &self.host.is_some())
+            .field("depth", &self.depth)
+            .finish()
+    }
 }
 
 impl ToolContext {
@@ -24,7 +47,42 @@ impl ToolContext {
         Self {
             cwd: cwd.into(),
             cancel: CancellationToken::new(),
+            security: SecurityProfile::default(),
+            host: None,
+            depth: 0,
+            max_spawn_depth: 1,
+            scope: "default".to_owned(),
         }
+    }
+
+    #[must_use]
+    pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = scope.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_security(mut self, security: SecurityProfile) -> Self {
+        self.security = security;
+        self
+    }
+
+    #[must_use]
+    pub fn with_host(mut self, host: Arc<dyn ToolHost>) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    #[must_use]
+    pub fn with_depth(mut self, depth: u32) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_spawn_depth(mut self, max_spawn_depth: u32) -> Self {
+        self.max_spawn_depth = max_spawn_depth;
+        self
     }
 }
 

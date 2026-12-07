@@ -110,6 +110,8 @@ impl SessionActor {
             self.spec.cwd.clone(),
             cancel,
             self.config.worker,
+            self.host.clone(),
+            self.depth,
         );
         let handle = tokio::spawn(worker.run());
         let panic_ref = self.self_ref.clone();

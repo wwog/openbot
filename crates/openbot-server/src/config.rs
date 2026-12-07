@@ -5,7 +5,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use openbot_core::{ApprovalPolicy, McpServerRef};
+use openbot_core::{ApprovalPolicy, McpServerRef, SandboxMode};
 use openbot_model::ModelProtocol;
 
 /// 启动配置。
@@ -34,8 +34,22 @@ pub struct ServerConfig {
     /// 脚本可经 `tools.call` 调用的工具名；必须已注册。
     pub code_mode_tools: Vec<String>,
     pub approval: ApprovalPolicy,
+    /// codex SandboxMode：read_only / workspace_write / danger_full_access。
+    pub sandbox: SandboxMode,
+    /// 对应 codex NetworkSandboxPolicy：false = restricted。
+    pub network: bool,
+    /// 允许的域名；空 = 全网络，非空 = 仅代理放行。
+    pub network_allow: Vec<String>,
+    /// workspace 之外的额外可写目录。
+    pub writable_roots: Vec<PathBuf>,
+    /// 追加的只读拒绝 glob。
+    pub unreadable_globs: Vec<String>,
+    pub max_processes: u64,
+    pub max_memory_mb: u64,
+    pub cpu_seconds: u64,
     pub max_steps: u32,
     pub max_tool_calls: u32,
+    pub max_spawn_depth: u32,
     pub max_output_tokens: u32,
     pub turn_timeout_ms: u64,
     pub approval_timeout_ms: u64,
@@ -89,7 +103,20 @@ impl ServerConfig {
         let approval_raw = env_or("OPENBOT_APPROVAL", "on_risk");
         let approval = parse_approval(&approval_raw)
             .ok_or(ConfigError::Invalid("OPENBOT_APPROVAL", approval_raw))?;
-        let allowed_tools = env_or("OPENBOT_TOOLS", "shell,apply_patch")
+        let sandbox_raw = env_or("OPENBOT_SANDBOX", "workspace_write");
+        let sandbox = parse_sandbox(&sandbox_raw)
+            .ok_or(ConfigError::Invalid("OPENBOT_SANDBOX", sandbox_raw))?;
+        let network = parse_bool("OPENBOT_NETWORK", false)?;
+        let network_allow = parse_name_list(&env_or("OPENBOT_NETWORK_ALLOW", ""));
+        let writable_roots = parse_path_list(&env_or("OPENBOT_WRITABLE_ROOTS", ""));
+        let unreadable_globs = parse_name_list(&env_or("OPENBOT_UNREADABLE_GLOBS", ""));
+        let max_processes = env_u64("OPENBOT_MAX_PROCESSES", 0)?;
+        let max_memory_mb = env_u64("OPENBOT_MAX_MEMORY_MB", 0)?;
+        let cpu_seconds = env_u64("OPENBOT_CPU_SECONDS", 0)?;
+        let allowed_tools = env_or(
+            "OPENBOT_TOOLS",
+            "exec_command,write_stdin,apply_patch,update_plan,view_image,spawn_agent,send_input,wait_agent,close_agent,request_user_input,request_permissions",
+        )
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -122,10 +149,7 @@ impl ServerConfig {
             protocol,
             base_url: env_or("OPENBOT_API_BASE", default_base),
             api_key_env: env_or("OPENBOT_API_KEY_ENV", "DEEPSEEK_API_KEY"),
-            system_prompt: env_or(
-                "OPENBOT_SYSTEM_PROMPT",
-                "你是 OpenBot 编码 Agent。用中文简洁回答。需要查看或修改工作区时使用工具；高风险操作会请求审批。不要伪造工具输出，完成后总结改动和验证结果。",
-            ),
+            system_prompt: env_or("OPENBOT_SYSTEM_PROMPT", crate::prompt::CODEX_DEFAULT_PROMPT),
             allowed_tools,
             mcp_servers: parse_mcp_servers_env()?,
             mcp_timeout_ms,
@@ -133,8 +157,17 @@ impl ServerConfig {
             code_mode: parse_bool("OPENBOT_CODE_MODE", false)?,
             code_mode_tools: parse_name_list(&env_or("OPENBOT_CODE_MODE_TOOLS", "")),
             approval,
+            sandbox,
+            network,
+            network_allow,
+            writable_roots,
+            unreadable_globs,
+            max_processes,
+            max_memory_mb,
+            cpu_seconds,
             max_steps: env_u32("OPENBOT_MAX_STEPS", 50)?,
             max_tool_calls: env_u32("OPENBOT_MAX_TOOL_CALLS", 100)?,
+            max_spawn_depth: env_u32("OPENBOT_MAX_SPAWN_DEPTH", 1)?,
             max_output_tokens: env_u32("OPENBOT_MAX_TOKENS", 8_192)?,
             turn_timeout_ms: env_u64("OPENBOT_TURN_TIMEOUT_MS", 30 * 60 * 1000)?,
             approval_timeout_ms: env_u64("OPENBOT_APPROVAL_TIMEOUT_MS", 5 * 60 * 1000)?,
@@ -235,10 +268,29 @@ fn parse_protocol(raw: &str) -> Option<ModelProtocol> {
 fn parse_approval(raw: &str) -> Option<ApprovalPolicy> {
     match raw.to_ascii_lowercase().as_str() {
         "never" => Some(ApprovalPolicy::Never),
-        "on_risk" | "on-risk" => Some(ApprovalPolicy::OnRisk),
+        "on_risk" | "on-risk" | "on_request" | "on-request" | "untrusted" | "on_failure"
+        | "on-failure" => Some(ApprovalPolicy::OnRisk),
         "always" => Some(ApprovalPolicy::Always),
         _ => None,
     }
+}
+
+/// codex 的 SandboxMode 拼写同时接受连字符与下划线。
+fn parse_sandbox(raw: &str) -> Option<SandboxMode> {
+    match raw.to_ascii_lowercase().as_str() {
+        "read_only" | "read-only" => Some(SandboxMode::ReadOnly),
+        "workspace_write" | "workspace-write" => Some(SandboxMode::WorkspaceWrite),
+        "danger_full_access" | "danger-full-access" => Some(SandboxMode::DangerFullAccess),
+        _ => None,
+    }
+}
+
+fn parse_path_list(raw: &str) -> Vec<PathBuf> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 #[cfg(test)]
