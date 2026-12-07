@@ -1,5 +1,7 @@
-use openbot_core::{AgentId, ModelRef, PromptPlan};
+use openbot_core::{AgentId, ModelRef, PromptPlan, SkillPolicy};
 use openbot_model::{ContentPart, ModelItem, ModelToolCall};
+use openbot_skills::SkillIndex;
+use tempfile::tempdir;
 
 use super::*;
 
@@ -30,7 +32,7 @@ fn system_comes_first_and_history_order_is_preserved() {
         ModelItem::assistant("a1", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(10_000).build(&spec("sys"), &history);
+    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history);
     assert!(matches!(built.items[0], ModelItem::System { .. }));
     assert_eq!(built.items[1], ModelItem::user("u1"));
     assert_eq!(built.items[2], ModelItem::assistant("a1", Vec::new()));
@@ -46,7 +48,7 @@ fn oldest_user_group_is_dropped_first() {
         ModelItem::user("u2"),
         ModelItem::assistant("a2", Vec::new()),
     ];
-    let built = builder(30).build(&spec("sys"), &history);
+    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history);
     assert!(built.trimmed);
     assert_eq!(built.items[1], ModelItem::user("u2"));
     assert_eq!(built.items[2], ModelItem::assistant("a2", Vec::new()));
@@ -59,7 +61,7 @@ fn last_user_is_kept_even_when_over_budget() {
         ModelItem::assistant("a1", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(1).build(&spec("sys"), &history);
+    let built = builder(1).build(&spec("sys"), &SkillIndex::default(), &history);
     assert!(built.trimmed);
     assert!(built
         .items
@@ -81,7 +83,7 @@ fn tool_call_and_result_are_never_split_from_their_user() {
         ModelItem::assistant("done", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(30).build(&spec("sys"), &history);
+    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history);
     assert!(built.trimmed);
     // 第一组整组被丢弃，不会留下孤立的 tool result。
     assert!(
@@ -96,8 +98,8 @@ fn tool_call_and_result_are_never_split_from_their_user() {
 #[test]
 fn prompt_hash_changes_with_system_prompt() {
     let history = vec![ModelItem::user("u")];
-    let a = builder(1_000).build(&spec("a"), &history);
-    let b = builder(1_000).build(&spec("b"), &history);
+    let a = builder(1_000).build(&spec("a"), &SkillIndex::default(), &history);
+    let b = builder(1_000).build(&spec("b"), &SkillIndex::default(), &history);
     assert_ne!(a.prompt_hash, b.prompt_hash);
 }
 
@@ -112,6 +114,47 @@ fn image_parts_have_a_fixed_token_budget() {
             }),
         ],
     }];
-    let built = builder(10_000).build(&spec("sys"), &history);
+    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history);
     assert!(built.token_count >= 1_000);
+}
+
+#[test]
+fn skills_index_is_injected_into_system_prefix_without_the_body() {
+    let temp = tempdir().unwrap();
+    let skill_dir = temp.path().join("writer");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: writer\ndescription: Write release notes.\n---\nBODY_SENTINEL\n",
+    )
+    .unwrap();
+    let index = SkillIndex::load(temp.path());
+    let spec = AgentSpec::new(
+        AgentId::from_string("coder"),
+        1,
+        ModelRef::new("fake", "fake-model"),
+        PromptPlan {
+            system: vec!["sys".to_owned()],
+            project_instructions: None,
+        },
+    )
+    .with_skills(SkillPolicy {
+        roots: vec![temp.path().to_owned()],
+        ..SkillPolicy::default()
+    });
+
+    let built = builder(10_000).build(&spec, &index, &[ModelItem::user("u")]);
+    let system = built
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ModelItem::System { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(system.contains("writer"));
+    assert!(system.contains("Write release notes."));
+    assert!(system.contains("load_skill"));
+    assert!(!system.contains("BODY_SENTINEL"));
 }

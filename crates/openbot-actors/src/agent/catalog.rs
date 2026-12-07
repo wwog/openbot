@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use openbot_core::{AgentRef, AgentSpec, ModelRef};
+use openbot_core::{AgentRef, AgentSpec, CodeModePolicy, ModelRef};
 use openbot_model::ModelProvider;
+use openbot_skills::SkillIndex;
 use openbot_tools::ToolRegistry;
 
 use super::mcp::McpConfig;
@@ -72,6 +73,10 @@ pub struct ResolvedAgent {
     pub tools: Arc<ToolRegistry>,
     /// AgentSpec.mcp 的不可变快照；连接由组合根建立。
     pub mcp: Arc<McpConfig>,
+    /// AgentSpec.skills 的解析结果；只含元数据，正文按需加载。
+    pub skills: Arc<SkillIndex>,
+    /// AgentSpec.code_mode 的不可变策略快照。
+    pub code_mode: Arc<CodeModePolicy>,
     pub resolved_at_ms: u64,
 }
 
@@ -82,6 +87,7 @@ impl std::fmt::Debug for ResolvedAgent {
             .field("model", &self.spec.model)
             .field("tools", &self.spec.tools)
             .field("mcp_servers", &self.mcp.server_names())
+            .field("skills", &self.skills.names())
             .finish()
     }
 }
@@ -147,11 +153,16 @@ impl AgentCatalog {
             .ok_or_else(|| AgentError::NotFound(reference.clone()))?;
         let provider = providers.resolve(&spec.model)?;
         let mcp = Arc::new(McpConfig::new(spec.mcp.clone()));
+        let skills =
+            Arc::new(SkillIndex::load_roots(&spec.skills.roots).with_allowlist(&spec.skills.allow));
+        let code_mode = Arc::new(spec.code_mode.clone());
         Ok(Arc::new(ResolvedAgent {
             spec,
             provider,
             tools,
             mcp,
+            skills,
+            code_mode,
             resolved_at_ms: now_ms,
         }))
     }

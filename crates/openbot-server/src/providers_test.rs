@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use openbot_actors::agent::ProviderResolver;
 use openbot_core::ApprovalPolicy;
 use openbot_model::{ModelProtocol, ToolDefinition};
+use openbot_skills::SkillIndex;
 use openbot_tools::{Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
@@ -29,6 +30,9 @@ fn config() -> ServerConfig {
         allowed_tools: vec!["shell".to_owned(), "apply_patch".to_owned()],
         mcp_servers: Vec::new(),
         mcp_timeout_ms: 1_000,
+        skill_roots: Vec::new(),
+        code_mode: false,
+        code_mode_tools: Vec::new(),
         approval: ApprovalPolicy::OnRisk,
         max_steps: 3,
         max_tool_calls: 4,
@@ -105,9 +109,10 @@ impl McpToolConnector for FakeConnector {
 }
 
 #[test]
-fn agent_spec_carries_limits_tool_policy_and_mcp() {
+fn agent_spec_carries_limits_tool_policy_mcp_and_skills() {
     let mut config = config();
     config.mcp_servers = vec![mcp_server("filesystem")];
+    config.skill_roots = vec![PathBuf::from("skills")];
     let spec = agent_spec(&config, ModelRef::new("fake", "fake-model"));
     spec.validate().expect("valid spec");
     assert_eq!(spec.limits.max_steps, 3);
@@ -116,6 +121,8 @@ fn agent_spec_carries_limits_tool_policy_and_mcp() {
     assert!(!spec.tools.allows("unknown"));
     assert_eq!(spec.prompt.system, vec!["be precise".to_owned()]);
     assert_eq!(spec.mcp, config.mcp_servers);
+    assert_eq!(spec.skills.roots, config.skill_roots);
+    assert!(spec.skills.is_configured());
 }
 
 #[test]
@@ -141,13 +148,27 @@ fn build_agent_rejects_invalid_mcp_config() {
 async fn unknown_tool_fails_fast() {
     let mut config = config();
     config.allowed_tools.push("no_such_tool".to_owned());
-    let err = build_tools(&config, &[]).await.expect_err("unknown tool");
+    let err = build_tools(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+    )
+    .await
+    .expect_err("unknown tool");
     assert_eq!(err, ProviderError::UnknownTool("no_such_tool".to_owned()));
 }
 
 #[tokio::test]
 async fn builtin_tools_are_registered() {
-    let built = build_tools(&config(), &[]).await.expect("tools");
+    let built = build_tools(
+        &config(),
+        &[],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+    )
+    .await
+    .expect("tools");
     assert!(built.registry.contains("shell"));
     assert!(built.registry.contains("apply_patch"));
     assert!(built.mcp.servers.is_empty());
@@ -159,9 +180,15 @@ async fn mcp_tools_are_registered_and_reported() {
     config.allowed_tools.push("mcp__fs__read".to_owned());
     let connector = FakeConnector::single("fs", Ok(vec![fake_tool("mcp__fs__read")]));
 
-    let built = build_tools_with(&config, &[mcp_server("fs")], &connector)
-        .await
-        .expect("mcp tools");
+    let built = build_tools_with(
+        &config,
+        &[mcp_server("fs")],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &connector,
+    )
+    .await
+    .expect("mcp tools");
     assert!(built.registry.contains("mcp__fs__read"));
     assert_eq!(built.mcp.tool_names(), vec!["mcp__fs__read"]);
     assert_eq!(built.mcp.servers.len(), 1);
@@ -186,9 +213,15 @@ async fn degraded_mcp_server_does_not_block_startup_or_unknown_mcp_allowlist_ent
     config.allowed_tools.push("mcp__fs__read".to_owned());
     let connector = FakeConnector::single("fs", Err("spawn failed".to_owned()));
 
-    let built = build_tools_with(&config, &[mcp_server("fs")], &connector)
-        .await
-        .expect("degraded server must not abort startup");
+    let built = build_tools_with(
+        &config,
+        &[mcp_server("fs")],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &connector,
+    )
+    .await
+    .expect("degraded server must not abort startup");
     assert!(!built.registry.contains("mcp__fs__read"));
     assert!(built.mcp.is_degraded());
     let report = &built.mcp.servers[0];
@@ -202,18 +235,30 @@ async fn degraded_server_does_not_excuse_unknown_builtin_tools() {
     config.allowed_tools.push("shell_typo".to_owned());
     let connector = FakeConnector::single("fs", Err("spawn failed".to_owned()));
 
-    let error = build_tools_with(&config, &[mcp_server("fs")], &connector)
-        .await
-        .expect_err("builtin typos must still fail");
+    let error = build_tools_with(
+        &config,
+        &[mcp_server("fs")],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &connector,
+    )
+    .await
+    .expect_err("builtin typos must still fail");
     assert_eq!(error, ProviderError::UnknownTool("shell_typo".to_owned()));
 }
 
 #[tokio::test]
 async fn mcp_tool_name_conflict_degrades_that_server_without_overwriting_builtin() {
     let connector = FakeConnector::single("fs", Ok(vec![fake_tool("shell")]));
-    let built = build_tools_with(&config(), &[mcp_server("fs")], &connector)
-        .await
-        .expect("conflict must degrade, not abort");
+    let built = build_tools_with(
+        &config(),
+        &[mcp_server("fs")],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &connector,
+    )
+    .await
+    .expect("conflict must degrade, not abort");
 
     assert!(built.registry.contains("shell"));
     let report = &built.mcp.servers[0];
@@ -232,9 +277,15 @@ async fn unknown_mcp_allowlist_entry_fails_when_all_servers_are_connected() {
     config.allowed_tools.push("mcp__fs__missing".to_owned());
     let connector = FakeConnector::single("fs", Ok(vec![fake_tool("mcp__fs__read")]));
 
-    let error = build_tools_with(&config, &[mcp_server("fs")], &connector)
-        .await
-        .expect_err("typo must fail when no server degraded");
+    let error = build_tools_with(
+        &config,
+        &[mcp_server("fs")],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &connector,
+    )
+    .await
+    .expect_err("typo must fail when no server degraded");
     assert_eq!(
         error,
         ProviderError::UnknownTool("mcp__fs__missing".to_owned())
@@ -271,6 +322,222 @@ fn server_command_resolves_parent_env_literals_and_cwd() {
 
     let error = server_command(&server, |_| None).expect_err("missing env");
     assert!(error.contains("MCP_TOKEN"), "{error}");
+}
+
+#[tokio::test]
+async fn skills_loader_is_registered_when_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    let skill_dir = temp.path().join("alpha");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: alpha\ndescription: Alpha skill\n---\nbody text\n",
+    )
+    .unwrap();
+    let skills = Arc::new(SkillIndex::load(temp.path()));
+
+    let mut config = config();
+    config.allowed_tools.push("load_skill".to_owned());
+    let built = build_tools_with(
+        &config,
+        &[],
+        skills,
+        &CodeModePolicy::default(),
+        &FakeConnector::default(),
+    )
+    .await
+    .expect("skills tools");
+    assert!(built.registry.contains("load_skill"));
+
+    let output = built
+        .registry
+        .execute(
+            "load_skill",
+            ToolContext::new("."),
+            json!({ "name": "alpha" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(output.text_content(), "body text");
+}
+
+#[tokio::test]
+async fn skills_without_load_skill_permission_fail_startup() {
+    let temp = tempfile::tempdir().unwrap();
+    let skill_dir = temp.path().join("alpha");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: alpha\ndescription: Alpha skill\n---\nbody\n",
+    )
+    .unwrap();
+    let skills = Arc::new(SkillIndex::load(temp.path()));
+
+    let error = build_tools_with(
+        &config(),
+        &[],
+        skills,
+        &CodeModePolicy::default(),
+        &FakeConnector::default(),
+    )
+    .await
+    .expect_err("skills need load_skill in the allowlist");
+    assert_eq!(error, ProviderError::SkillToolNotAllowed);
+}
+
+#[tokio::test]
+async fn empty_skills_index_still_registers_the_loader_when_allowed() {
+    let mut config = config();
+    config.allowed_tools.push("load_skill".to_owned());
+    let built = build_tools_with(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &FakeConnector::default(),
+    )
+    .await
+    .expect("loader should be available for future skills");
+    assert!(built.registry.contains("load_skill"));
+
+    let output = built
+        .registry
+        .execute(
+            "load_skill",
+            ToolContext::new("."),
+            json!({ "name": "missing" }),
+        )
+        .await
+        .unwrap();
+    assert!(output.is_error);
+    assert!(output.text_content().contains("(none)"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_registers_exec_with_only_allowlisted_nested_tools() {
+    let mut config = config();
+    config
+        .allowed_tools
+        .extend(["exec".to_owned(), "shell".to_owned()]);
+    let policy = CodeModePolicy {
+        enabled: true,
+        tools: vec!["shell".to_owned()],
+    };
+    let built = build_tools_with(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &policy,
+        &FakeConnector::default(),
+    )
+    .await
+    .expect("code mode tools");
+
+    assert!(built.registry.contains("exec"));
+    let output = built
+        .registry
+        .execute(
+            "exec",
+            ToolContext::new("."),
+            json!({ "code": "tools.call('shell', { command: 'echo hi' }).text" }),
+        )
+        .await
+        .unwrap();
+    assert!(!output.is_error);
+    assert!(output.text_content().contains("hi"), "{output:?}");
+
+    let denied = built
+        .registry
+        .execute(
+            "exec",
+            ToolContext::new("."),
+            json!({ "code": "tools.call('apply_patch', {})" }),
+        )
+        .await
+        .unwrap();
+    assert!(denied.is_error);
+    assert!(denied.text_content().contains("unknown tool"));
+}
+
+#[tokio::test]
+async fn code_mode_requires_exec_in_the_tool_allowlist() {
+    let policy = CodeModePolicy {
+        enabled: true,
+        tools: Vec::new(),
+    };
+    let error = build_tools_with(
+        &config(),
+        &[],
+        Arc::new(SkillIndex::default()),
+        &policy,
+        &FakeConnector::default(),
+    )
+    .await
+    .expect_err("exec must be allowed");
+    assert_eq!(error, ProviderError::CodeModeToolNotAllowed);
+}
+
+#[tokio::test]
+async fn code_mode_unknown_nested_tool_fails_startup() {
+    let mut config = config();
+    config.allowed_tools.push("exec".to_owned());
+    config.allowed_tools.push("not_registered".to_owned());
+    let policy = CodeModePolicy {
+        enabled: true,
+        tools: vec!["not_registered".to_owned()],
+    };
+    let error = build_tools_with(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &policy,
+        &FakeConnector::default(),
+    )
+    .await
+    .expect_err("nested tool must exist");
+    assert_eq!(
+        error,
+        ProviderError::UnknownCodeModeTool("not_registered".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn code_mode_nested_tool_must_stay_within_the_agent_tool_policy() {
+    let mut config = config();
+    config.allowed_tools = vec!["exec".to_owned()];
+    let policy = CodeModePolicy {
+        enabled: true,
+        tools: vec!["shell".to_owned()],
+    };
+    let error = build_tools_with(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &policy,
+        &FakeConnector::default(),
+    )
+    .await
+    .expect_err("shell is not enabled for the agent");
+    assert_eq!(
+        error,
+        ProviderError::CodeModeNestedToolNotAllowed("shell".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn exec_allowlisted_without_code_mode_is_unknown() {
+    let mut config = config();
+    config.allowed_tools.push("exec".to_owned());
+    let error = build_tools_with(
+        &config,
+        &[],
+        Arc::new(SkillIndex::default()),
+        &CodeModePolicy::default(),
+        &FakeConnector::default(),
+    )
+    .await
+    .expect_err("exec is not registered when disabled");
+    assert_eq!(error, ProviderError::UnknownTool("exec".to_owned()));
 }
 
 #[test]

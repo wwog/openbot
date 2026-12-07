@@ -1,2 +1,0 @@
-/* ui 包唯一的 Tailwind 4 样式入口；app 与 Storybook 都从这里取设计变量和工具类。 */
-@import "tailwindcss";

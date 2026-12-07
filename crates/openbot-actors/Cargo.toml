@@ -12,6 +12,7 @@ openbot-model = { workspace = true }
 openbot-memory = { workspace = true }
 openbot-store = { workspace = true }
 openbot-tools = { workspace = true }
+openbot-skills = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }
 kameo = { workspace = true }

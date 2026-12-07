@@ -29,6 +29,9 @@ fn config(data_dir: PathBuf, workspace: PathBuf) -> ServerConfig {
             ..McpServerRef::default()
         }],
         mcp_timeout_ms: 500,
+        skill_roots: Vec::new(),
+        code_mode: false,
+        code_mode_tools: Vec::new(),
         approval: ApprovalPolicy::Never,
         max_steps: 4,
         max_tool_calls: 4,

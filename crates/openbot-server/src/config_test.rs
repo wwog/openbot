@@ -64,3 +64,30 @@ fn malformed_mcp_server_json_is_rejected() {
     let error = parse_mcp_servers(r#"[{"name":"x"}]"#).expect_err("missing command");
     assert!(error.contains("missing field `command`"), "{error}");
 }
+
+#[test]
+fn skill_roots_are_comma_separated_and_empty_by_default() {
+    assert!(parse_skill_roots("").is_empty());
+    assert!(parse_skill_roots(" , ").is_empty());
+    assert_eq!(
+        parse_skill_roots("skills, ./team-skills"),
+        vec![
+            std::path::PathBuf::from("skills"),
+            std::path::PathBuf::from("./team-skills")
+        ]
+    );
+}
+
+#[test]
+fn code_mode_name_lists_and_unset_bool_are_parsed() {
+    assert_eq!(
+        parse_name_list("shell, load_skill, mcp__fs__read"),
+        vec![
+            "shell".to_owned(),
+            "load_skill".to_owned(),
+            "mcp__fs__read".to_owned()
+        ]
+    );
+    assert!(parse_name_list(" , ").is_empty());
+    assert!(!parse_bool("OPENBOT_TEST_UNSET_CODE_MODE_9F2", false).unwrap());
+}

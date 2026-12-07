@@ -27,6 +27,12 @@ pub struct ServerConfig {
     pub mcp_servers: Vec<McpServerRef>,
     /// 单个 MCP 请求/握手超时。
     pub mcp_timeout_ms: u64,
+    /// skill root 目录；逗号分隔，按顺序表示优先级。
+    pub skill_roots: Vec<PathBuf>,
+    /// 是否注册 code mode `exec` 工具。
+    pub code_mode: bool,
+    /// 脚本可经 `tools.call` 调用的工具名；必须已注册。
+    pub code_mode_tools: Vec<String>,
     pub approval: ApprovalPolicy,
     pub max_steps: u32,
     pub max_tool_calls: u32,
@@ -110,6 +116,9 @@ impl ServerConfig {
             allowed_tools,
             mcp_servers: parse_mcp_servers_env()?,
             mcp_timeout_ms,
+            skill_roots: parse_skill_roots(&env_or("OPENBOT_SKILLS_DIR", "")),
+            code_mode: parse_bool("OPENBOT_CODE_MODE", false)?,
+            code_mode_tools: parse_name_list(&env_or("OPENBOT_CODE_MODE_TOOLS", "")),
             approval,
             max_steps: env_u32("OPENBOT_MAX_STEPS", 50)?,
             max_tool_calls: env_u32("OPENBOT_MAX_TOOL_CALLS", 100)?,
@@ -147,6 +156,35 @@ fn parse_mcp_servers(raw: &str) -> Result<Vec<McpServerRef>, String> {
         return Ok(Vec::new());
     }
     serde_json::from_str::<Vec<McpServerRef>>(raw).map_err(|error| error.to_string())
+}
+
+/// 逗号分隔；空项忽略，顺序即 root 优先级。
+fn parse_skill_roots(raw: &str) -> Vec<PathBuf> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn parse_name_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_bool(name: &'static str, default: bool) -> Result<bool, ConfigError> {
+    match std::env::var(name) {
+        Err(_) => Ok(default),
+        Ok(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "" => Ok(default),
+            "1" | "true" | "yes" | "on" => Ok(true),
+            "0" | "false" | "no" | "off" => Ok(false),
+            _ => Err(ConfigError::Invalid(name, raw)),
+        },
+    }
 }
 
 fn env_u32(name: &'static str, default: u32) -> Result<u32, ConfigError> {

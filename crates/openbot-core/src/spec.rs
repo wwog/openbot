@@ -151,6 +151,38 @@ impl fmt::Debug for McpServerRef {
     }
 }
 
+/// skill 发现与 prompt 预算；正文不进入 AgentSpec。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillPolicy {
+    /// 按优先级排序的 skill root；目录内 `<name>/SKILL.md`。
+    #[serde(default)]
+    pub roots: Vec<PathBuf>,
+    /// 允许的 skill 名；空表示全部发现项可用。
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// prompt index 字符预算；0 表示使用 skills crate 的默认值。
+    #[serde(default)]
+    pub max_index_chars: usize,
+}
+
+impl SkillPolicy {
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        !self.roots.is_empty()
+    }
+}
+
+/// code mode 开关与嵌套工具 allowlist。
+/// 预算与沙箱实现由 openbot-js 提供；这里只存储策略。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeModePolicy {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 脚本可经 `tools.call` 调用的工具名；空表示纯计算。
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
 /// 不可变、版本化的 Agent 定义。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSpec {
@@ -163,6 +195,12 @@ pub struct AgentSpec {
     /// MCP server 配置；连接由组合根建立，spec 本身不持有进程/连接。
     #[serde(default)]
     pub mcp: Vec<McpServerRef>,
+    /// skills 配置；索引在 ResolvedAgent 中按此快照建立。
+    #[serde(default)]
+    pub skills: SkillPolicy,
+    /// code mode 策略；exec 工具由组合根按此注册。
+    #[serde(default)]
+    pub code_mode: CodeModePolicy,
     pub limits: AgentLimits,
     pub security: SecurityProfile,
     pub metadata: BTreeMap<String, String>,
@@ -179,6 +217,8 @@ impl AgentSpec {
             prompt,
             tools: ToolPolicy::default(),
             mcp: Vec::new(),
+            skills: SkillPolicy::default(),
+            code_mode: CodeModePolicy::default(),
             limits: AgentLimits::default(),
             security: SecurityProfile::default(),
             metadata: BTreeMap::new(),
@@ -190,6 +230,20 @@ impl AgentSpec {
     #[must_use]
     pub fn with_mcp(mut self, mcp: Vec<McpServerRef>) -> Self {
         self.mcp = mcp;
+        self.content_hash = self.compute_content_hash();
+        self
+    }
+
+    #[must_use]
+    pub fn with_skills(mut self, skills: SkillPolicy) -> Self {
+        self.skills = skills;
+        self.content_hash = self.compute_content_hash();
+        self
+    }
+
+    #[must_use]
+    pub fn with_code_mode(mut self, code_mode: CodeModePolicy) -> Self {
+        self.code_mode = code_mode;
         self.content_hash = self.compute_content_hash();
         self
     }
@@ -242,6 +296,9 @@ impl AgentSpec {
         for server in &mut canonical.mcp {
             server.env_from_parent.sort();
         }
+        // allow 是集合语义；roots 顺序代表优先级，不排序。
+        canonical.skills.allow.sort();
+        canonical.code_mode.tools.sort();
         let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
         let digest = Sha256::digest(bytes);
         digest
@@ -323,6 +380,51 @@ impl AgentSpec {
                         server.name
                     )));
                 }
+            }
+        }
+        let mut roots = HashSet::new();
+        for root in &self.skills.roots {
+            if root.as_os_str().is_empty() {
+                return Err(SpecError::new("skill root must be non-empty"));
+            }
+            if !roots.insert(root.clone()) {
+                return Err(SpecError::new(format!(
+                    "duplicate skill root `{}`",
+                    root.display()
+                )));
+            }
+        }
+        let mut allowed_skills = HashSet::new();
+        for name in &self.skills.allow {
+            if name.trim().is_empty() {
+                return Err(SpecError::new("skill names must be non-empty"));
+            }
+            if !allowed_skills.insert(name.clone()) {
+                return Err(SpecError::new(format!("duplicate allowed skill `{name}`")));
+            }
+        }
+        if !self.skills.allow.is_empty() && self.skills.roots.is_empty() {
+            return Err(SpecError::new(
+                "skills.allow requires at least one skills root",
+            ));
+        }
+        let mut code_mode_tools = HashSet::new();
+        for name in &self.code_mode.tools {
+            if name.trim().is_empty() {
+                return Err(SpecError::new("code_mode tool names must be non-empty"));
+            }
+            if !code_mode_tools.insert(name.clone()) {
+                return Err(SpecError::new(format!("duplicate code_mode tool `{name}`")));
+            }
+        }
+        if !self.code_mode.enabled && !self.code_mode.tools.is_empty() {
+            return Err(SpecError::new("code_mode.tools requires code_mode.enabled"));
+        }
+        for name in &self.code_mode.tools {
+            if !self.tools.allows(name) {
+                return Err(SpecError::new(format!(
+                    "code_mode tool `{name}` is not allowed by the tools policy"
+                )));
             }
         }
         let expected = self.compute_content_hash();

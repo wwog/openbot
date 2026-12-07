@@ -219,15 +219,41 @@ M5 已知边界（不阻塞 M6）：
   `load_skill` 工具按名称读取正文，重新校验 frontmatter 名称、截断输出；prompt 与工具共享同一索引。
 - skills 契约测试：metadata 解析、索引排序/去重/issue、prompt 不含正文、正文按需读取并感知磁盘更新、
   ToolRegistry 端到端加载。
+- skills 接线：`AgentSpec.skills`（roots/allow/max_index_chars）参与 content_hash；
+  `ResolvedAgent.skills` 在 resolve 时扫描并按 allow 过滤；`AgentHealth` 暴露 skill/issue 计数。
+- server 接线：`OPENBOT_SKILLS_DIR` → SkillPolicy；`ContextBuilder` 每轮注入元数据索引；
+  `build_tools` 注册 `load_skill`，索引非空但未启用该工具时 fail fast；`ServerApp.skills` 暴露 issues。
+- skills 接线契约测试：spec 校验/hash、resolved allowlist、context prompt 隔离正文、
+  server compose 扫描、缺 `load_skill` 权限拒绝启动。
+- `openbot-js`：Boa code mode 沙箱；VM 指令（fuzz 指令计数）、循环、递归、栈、工具调用、输出、
+  工具结果、脚本大小预算；`tools.call` 是唯一宿主入口，无文件/网络/进程全局。
+- 执行模型：同步 `run` 供专用线程，`execute` 走 tokio blocking pool；bridge panic 隔离为错误；
+  工具调用预算即使被脚本 catch 也会在结束后判失败。
+- code mode 契约测试：表达式/输出捕获、JSON 工具桥、工具错误、预算终止（指令/循环/递归/工具/输出/
+  脚本大小）、sandbox 无 ambient host、bridge panic 隔离、async 阻塞执行。
+- code mode 接线：`AgentSpec.code_mode`（enabled/tools）参与 content_hash；`ResolvedAgent.code_mode`
+  快照；`AgentHealth` 暴露开关。
+- server 接线：`OPENBOT_CODE_MODE`/`OPENBOT_CODE_MODE_TOOLS` → exec 注册；嵌套 registry 只含显式
+  allowlist 且必须是 Agent 工具策略子集，并排除 exec 自身；exec 风险 High（一次批准覆盖脚本内调用）；
+  缺 exec/tool 时启动 fail fast。
+- code mode 接线契约测试：provider 注册/嵌套执行/未知工具/权限 fail fast、真实 `compose` 后经
+  `ServerApp.tools` 执行 exec 调用 shell。
+- UI 最小切片：会话列表/新建/切换；SSE 流式文本、工具卡、审批卡（允许/拒绝/迟到决定）、取消；
+  会话详情对话框展示 session/agent/status/workspace/created/last seq/active turn；断线 lagged 重连。
+- UI 契约测试：HTTP 页面选择器 + sessions/detail API 字段；真实 Chrome e2e 覆盖创建会话、
+  流式回复、审批点击与会话详情。
 
 M6 已知边界（不阻塞下一阶段）：
 
-- skills 尚未接入 `AgentSpec`/`ResolvedAgent` 与 server prompt/tool registry；当前是库级 API。
+- code mode 嵌套工具调用复用 exec 批准，无逐工具审批/风险提示；无 wall-clock 抢占，
+  依赖指令预算终止，预算值暂未 env 化，subprocess/可替换 runtime 未做。
+- skills 索引在 resolve/启动时固定；无文件监听/热更新，server env 暂未暴露 allowlist 与 index 预算配置。
 - MCP 连接是进程级、按默认 Agent 配置共享；per-session 隔离、`McpScope::Agent` 显式共享、
   多 Agent 独立 MCP 目录尚未做。
 - `notifications/tools/list_changed` 只转发，不自动刷新目录；resources/prompts、HTTP/OAuth transport、
   server→client sampling/roots 未实现。
-- skills 接线、boa code mode、完整 UI 仍待做。
+- UI 扩展仍待做：Bot 专用聊天、MCP/skills 管理页、artifact/reasoning 全文、多会话并发视图；
+  `packages/app` React 宿主仍是占位。
 
 ## 3. 架构偏差（需在后续阶段收敛）
 
@@ -240,6 +266,7 @@ M6 已知边界（不阻塞下一阶段）：
 | 审批 resolver | oneshot + actor timer | M2 接 UI/A2A 时增加 deadline 展示与审计 |
 | 归档 | 停止 actor + 写 `SessionArchived` | M4 drain/restore 与目录状态对齐 |
 | MCP 连接粒度 | 组合根启动期按默认 Agent 配置连接，进程内共享 | M6 后续加 per-session 隔离与 `McpScope` |
+| code mode 嵌套审批 | 一次 exec 批准覆盖 allowlist 内所有嵌套调用 | 后续接入逐工具审批与风险提示 |
 
 ## 4. 下一阶段
 
@@ -249,13 +276,14 @@ M6 已知边界（不阻塞下一阶段）：
 | M3 | A2A server + Agent Card + TaskStore（已完成） | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
 | M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
 | M5 | kameo remote + NodeActor + EventSink（已完成；跨进程 placement 边界） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
-| M6 | MCP + skills + boa code mode + 完整 UI（MCP 接线、skills 索引/渐进加载已完成；skills 接线/boa/UI 待做） | 降级/预算终止可测；安全测试通过 |
+| M6 | MCP + skills + boa code mode + 完整 UI（MCP/skills/code mode 接线、UI 最小切片已完成；UI 扩展待做） | 降级/预算终止可测；安全测试通过 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 
-前端：根目录 `package.json` + `pnpm-workspace.yaml` 管理 pnpm workspace；`packages/ui`
-采用 React 19 + Vite 8 + Tailwind CSS 4 + Storybook 11（示例组件与 story 已跑通）；
-`packages/app` 为占位目录，M6 的完整 UI 在其中消费 `@openbot/ui`。
+前端：服务端当前内嵌原生 HTML UI（会话列表、流式对话、审批、详情），并由
+`openbot-server/tests/ui_browser_e2e.rs` 用真实 Chrome 验证；根目录 `package.json` +
+`pnpm-workspace.yaml` 管理组件库 workspace，`packages/ui` 采用 React 19 + Vite 8 +
+Tailwind CSS 4 + Storybook 11，`packages/app` 仍是 React 宿主占位。
 
 ## 5. 开放问题
 

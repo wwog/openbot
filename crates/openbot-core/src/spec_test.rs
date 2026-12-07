@@ -86,7 +86,7 @@ fn spec_content_hash_is_golden() {
     let spec = spec();
     assert_eq!(
         spec.content_hash,
-        "7f27bd3e1daf5edf2c99ee622a3da607f4b4552389b198c82cc8df8ad3cee42c"
+        "dd3cb9069d3ad28115be5463c6a6b4a106bcc97149e965b7645eeace327ce80f"
     );
 }
 
@@ -181,6 +181,150 @@ fn invalid_mcp_server_configs_are_rejected() {
     candidate.content_hash = candidate.compute_content_hash();
     let error = candidate.validate().expect_err("duplicate server names");
     assert!(error.to_string().contains("duplicate mcp server name"));
+}
+
+#[test]
+fn skills_policy_changes_hash_and_allow_order_is_set_semantics() {
+    let base = spec();
+    assert!(!base.skills.is_configured());
+    let policy = SkillPolicy {
+        roots: vec![PathBuf::from("skills")],
+        allow: vec!["review".to_owned(), "write".to_owned()],
+        max_index_chars: 2048,
+    };
+    let with_skills = base.clone().with_skills(policy.clone());
+    assert_ne!(with_skills.content_hash, base.content_hash);
+    with_skills.validate().expect("valid skills policy");
+
+    let mut reversed = policy;
+    reversed.allow.reverse();
+    let reordered = base.with_skills(reversed);
+    assert_eq!(with_skills.content_hash, reordered.content_hash);
+    assert!(!with_skills.skills.roots.is_empty());
+}
+
+#[test]
+fn invalid_skills_policy_is_rejected() {
+    let mut duplicate_root = spec().with_skills(SkillPolicy {
+        roots: vec![PathBuf::from("skills"), PathBuf::from("skills")],
+        ..SkillPolicy::default()
+    });
+    duplicate_root.content_hash = duplicate_root.compute_content_hash();
+    assert!(
+        duplicate_root
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate skill root")
+    );
+
+    let mut allow_without_root = spec().with_skills(SkillPolicy {
+        allow: vec!["write".to_owned()],
+        ..SkillPolicy::default()
+    });
+    allow_without_root.content_hash = allow_without_root.compute_content_hash();
+    assert!(
+        allow_without_root
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("requires at least one skills root")
+    );
+
+    let mut duplicate_allow = spec().with_skills(SkillPolicy {
+        roots: vec![PathBuf::from("skills")],
+        allow: vec!["write".to_owned(), "write".to_owned()],
+        ..SkillPolicy::default()
+    });
+    duplicate_allow.content_hash = duplicate_allow.compute_content_hash();
+    assert!(
+        duplicate_allow
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate allowed skill")
+    );
+}
+
+#[test]
+fn skill_roots_order_is_semantic_for_hash() {
+    let base = spec();
+    let first = base.clone().with_skills(SkillPolicy {
+        roots: vec![PathBuf::from("a"), PathBuf::from("b")],
+        ..SkillPolicy::default()
+    });
+    let second = base.with_skills(SkillPolicy {
+        roots: vec![PathBuf::from("b"), PathBuf::from("a")],
+        ..SkillPolicy::default()
+    });
+    assert_ne!(first.content_hash, second.content_hash);
+}
+
+#[test]
+fn code_mode_policy_is_validated_and_hashed() {
+    let base = spec().with_tools(ToolPolicy {
+        allow: vec!["shell".to_owned(), "load_skill".to_owned()],
+        deny: Vec::new(),
+        approval: ApprovalPolicy::Never,
+    });
+    assert!(!base.code_mode.enabled);
+    let enabled = base.clone().with_code_mode(CodeModePolicy {
+        enabled: true,
+        tools: vec!["shell".to_owned(), "load_skill".to_owned()],
+    });
+    assert_ne!(enabled.content_hash, base.content_hash);
+    enabled.validate().expect("valid code mode policy");
+
+    let reordered = base.with_code_mode(CodeModePolicy {
+        enabled: true,
+        tools: vec!["load_skill".to_owned(), "shell".to_owned()],
+    });
+    assert_eq!(enabled.content_hash, reordered.content_hash);
+
+    let mut disabled_with_tools = spec().with_code_mode(CodeModePolicy {
+        enabled: false,
+        tools: vec!["shell".to_owned()],
+    });
+    disabled_with_tools.content_hash = disabled_with_tools.compute_content_hash();
+    assert!(
+        disabled_with_tools
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("requires code_mode.enabled")
+    );
+
+    let mut duplicate = spec().with_code_mode(CodeModePolicy {
+        enabled: true,
+        tools: vec!["shell".to_owned(), "shell".to_owned()],
+    });
+    duplicate.content_hash = duplicate.compute_content_hash();
+    assert!(
+        duplicate
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate code_mode tool")
+    );
+
+    let mut outside_policy = spec()
+        .with_tools(ToolPolicy {
+            allow: vec!["apply_patch".to_owned()],
+            deny: Vec::new(),
+            approval: ApprovalPolicy::Never,
+        })
+        .with_code_mode(CodeModePolicy {
+            enabled: true,
+            tools: vec!["shell".to_owned()],
+        });
+    outside_policy.content_hash = outside_policy.compute_content_hash();
+    assert!(
+        outside_policy
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("not allowed by the tools policy")
+    );
 }
 
 #[test]

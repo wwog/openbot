@@ -5,7 +5,7 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - 目标架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 实现进度与已知限制：[docs/roadmap.md](docs/roadmap.md)
 
-## 当前能力（M0–M5；M6 MCP 接线 + skills 核心）
+## 当前能力（M0–M5；M6 MCP + skills + code mode + UI 最小切片）
 
 - `openbot-core`：Session/Turn/Agent 类型、turn 状态机、durable 事件、审批策略。
 - `openbot-model` / `openbot-model-grok`：Chat Completions / Responses / Anthropic Messages 协议层。
@@ -20,6 +20,14 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - `openbot-skills`（M6）：`SKILL.md` frontmatter 解析（无 YAML 依赖）、确定性目录索引、
   `render_prompt()` 只输出元数据；`load_skill` 工具按名称读取正文并按需重新校验/截断，
   无效/重复/超限 skill 记录 `SkillIssue` 而不是静默丢弃。
+- Skills 接线（M6）：`AgentSpec.skills`（roots/allow/预算）进入 `ResolvedAgent.skills`；
+  server 扫描 `OPENBOT_SKILLS_DIR`，`ContextBuilder` 注入元数据索引，`load_skill` 注册进工具目录。
+- `openbot-js`（M6）：Boa code mode 沙箱；VM 指令/循环/递归/工具调用/输出/脚本大小全部有硬预算，
+  `tools.call` 是唯一宿主入口（同步 JSON 桥），没有文件/网络/进程全局；异步入口在阻塞线程执行，
+  bridge panic 隔离为错误。
+- Code mode 接线（M6）：`AgentSpec.code_mode`（enabled/nested tools）进入 `ResolvedAgent`；
+  server 用 `OPENBOT_CODE_MODE`/`OPENBOT_CODE_MODE_TOOLS` 注册 `exec`，嵌套工具只允许显式 allowlist，
+  并复用统一 `ToolRegistry`；exec 风险为 High，一次批准覆盖脚本内调用。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
 - `openbot-actors::bot`：每 conversation 一个 BotActor；`emit_decision` 结构化路由（硬上限 2 轮）、
   conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
@@ -34,7 +42,8 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   SIGTERM drain+退出；与 `/admin/drain`、`/admin/status` 协议配套。
 - Node/remote（M5）：`NodeActor` 连接/心跳/租约、command_id 幂等、EventSink 批量回传与终态重试；
   kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；server 可用 `OPENBOT_REMOTE_LISTEN` 注册。
-- `openbot-gateway`：HTTP + SSE + 最小 UI；`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
+- `openbot-gateway`：HTTP + SSE + 内嵌 UI；会话列表/新建、流式对话、工具卡、审批允许/拒绝、
+  会话详情（agent/status/workspace/seq/active turn），`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
 - `openbot-server`：组合根与可执行入口。
 - `openbot-testkit`：脚本化模型流（含挂起、错误、panic）。
 
@@ -61,6 +70,9 @@ OPENBOT_API_KEY_ENV=DEEPSEEK_API_KEY
 OPENBOT_TOOLS=shell,apply_patch
 OPENBOT_MCP_SERVERS=                      # JSON 数组，见下
 OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
+OPENBOT_SKILLS_DIR=                       # 逗号分隔的 skill root；需同时启用 load_skill
+OPENBOT_CODE_MODE=0                       # 1 时注册 exec 工具（OPENBOT_TOOLS 需包含 exec）
+OPENBOT_CODE_MODE_TOOLS=                  # 脚本可调用的工具，必须是 OPENBOT_TOOLS 的子集
 OPENBOT_APPROVAL=on_risk                   # never | on_risk | always
 OPENBOT_MAX_STEPS=50
 OPENBOT_MAX_TOOL_CALLS=100
@@ -92,7 +104,18 @@ skills/
     SKILL.md     # frontmatter: name, description; 正文是加载后才进入上下文的指令
 ```
 
-库级接入方式（server 接线待做）：
+server 启动期接线：
+
+```bash
+export OPENBOT_SKILLS_DIR=skills
+export OPENBOT_TOOLS=shell,apply_patch,load_skill
+```
+
+`OPENBOT_SKILLS_DIR` 扫描结果进入 `AgentSpec.skills` → `ResolvedAgent.skills`；
+`ContextBuilder` 每轮只注入 name/description 索引，正文由 `load_skill` 按需读取。
+索引非空但 `OPENBOT_TOOLS` 未启用 `load_skill` 时启动 fail fast，避免 prompt 指向不可用工具。
+
+嵌入 SDK 时可直接复用同一套 API：
 
 ```rust
 let index = std::sync::Arc::new(openbot_skills::SkillIndex::load("skills"));
@@ -106,6 +129,8 @@ tools.register(openbot_skills::load_skill_tool(index))?;
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# 真实浏览器 UI e2e（本机 Chrome；OPENBOT_CHROME_BIN 可覆盖路径）
+cargo test -p openbot-server --test ui_browser_e2e
 cargo run --release -p openbot-core --example bench
 ```
 
@@ -155,6 +180,7 @@ crates/
   openbot-a2a       Agent Card + JSON-RPC + TaskStore
   openbot-mcp        MCP stdio client + tool catalog
   openbot-skills     SKILL.md index + progressive loading
+  openbot-js         Boa code mode sandbox
   openbot-actors    Supervisor/Session/Writer/Worker + Bot
   openbot-gateway   HTTP/SSE/UI
   openbot-server    组合根与二进制
@@ -167,7 +193,7 @@ docs/
 ## 已知限制
 
 M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
-仍是边界；M6 已完成 MCP client/catalog + server 接线与 skills 索引/渐进加载（skills 尚未接入
-AgentSpec/server prompt、per-session MCP 隔离、boa code mode、完整 UI 待做）；A2A 侧审批续接/
-task continuation/Agent Card 鉴权未做。
+仍是边界；M6 已完成 MCP/skills/code mode 接线与 UI 最小切片（Bot 专用聊天、MCP/skills 管理页、
+artifact/reasoning 展开、多会话并发视图等 UI 扩展待做；skills 热更新、per-session MCP 隔离、
+code mode 逐工具审批未做）；A2A 侧审批续接/task continuation/Agent Card 鉴权未做。
 memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。

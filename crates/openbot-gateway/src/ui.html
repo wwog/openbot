@@ -107,6 +107,17 @@
   .pill.low { color: #7ee2a8; border-color: #245b30; }
   .pill.medium { color: #e9d8a6; border-color: #614f1f; }
   .pill.high { color: #ffb4b0; border-color: #5b2626; }
+  .header-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .header-actions #status { margin-left: 0; }
+  dialog {
+    width: min(560px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 14px;
+    background: var(--panel); color: var(--text); padding: 0; box-shadow: 0 24px 80px #0008;
+  }
+  dialog::backdrop { background: #0008; backdrop-filter: blur(2px); }
+  .details-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .detail-grid { display: grid; grid-template-columns: 104px 1fr; gap: 8px 14px; padding: 16px; margin: 0; }
+  .detail-grid dt { color: var(--muted); font-size: 12px; }
+  .detail-grid dd { margin: 0; overflow-wrap: anywhere; }
   @media (max-width: 760px) {
     aside { display: none; }
     #messages, footer { padding-left: 12px; padding-right: 12px; }
@@ -118,16 +129,19 @@
   <aside>
     <header>
       <div class="brand">OpenBot <small>SDK</small></div>
-      <button id="new-session" class="primary" title="创建新会话">＋</button>
+      <button id="new-session" class="primary" title="创建新会话" data-testid="new-session">＋</button>
     </header>
-    <div class="sessions" id="sessions"></div>
+    <div class="sessions" id="sessions" data-testid="session-list"></div>
   </aside>
   <main>
     <header>
-      <div id="title">未选择会话</div>
-      <div id="status">空闲</div>
+      <div id="title" data-testid="session-title">未选择会话</div>
+      <div class="header-actions">
+        <div id="status" data-testid="session-status">空闲</div>
+        <button id="details-open" data-testid="details-button" disabled>详情</button>
+      </div>
     </header>
-    <div id="messages">
+    <div id="messages" data-testid="messages">
       <div class="empty" id="empty">
         <h2>开始一个会话</h2>
         <p>选择左侧会话，或点击 ＋ 创建。消息会先显示“发送中”，落盘后才显示“已发送”。</p>
@@ -135,14 +149,29 @@
     </div>
     <footer>
       <div class="composer">
-        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-        <button id="cancel" class="danger" disabled>取消</button>
-        <button id="send" class="primary" disabled>发送</button>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行" data-testid="message-input"></textarea>
+        <button id="cancel" class="danger" disabled data-testid="cancel-button">取消</button>
+        <button id="send" class="primary" disabled data-testid="send-button">发送</button>
       </div>
       <div class="hint" id="hint">工具执行、审批与取消都通过 SSE 实时反馈。</div>
     </footer>
   </main>
 </div>
+<dialog id="details-dialog" data-testid="session-details">
+  <form method="dialog" class="details-head">
+    <strong>会话详情</strong>
+    <button value="close" data-testid="details-close">关闭</button>
+  </form>
+  <dl class="detail-grid">
+    <dt>Session</dt><dd id="detail-id" data-testid="detail-id">—</dd>
+    <dt>Agent</dt><dd id="detail-agent" data-testid="detail-agent">—</dd>
+    <dt>状态</dt><dd id="detail-status" data-testid="detail-status">—</dd>
+    <dt>Workspace</dt><dd id="detail-cwd" data-testid="detail-cwd">—</dd>
+    <dt>创建时间</dt><dd id="detail-created" data-testid="detail-created">—</dd>
+    <dt>最新 seq</dt><dd id="detail-seq" data-testid="detail-seq">0</dd>
+    <dt>活动 turn</dt><dd id="detail-turn" data-testid="detail-turn">无</dd>
+  </dl>
+</dialog>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -154,6 +183,7 @@
     pending: new Map(),    // client_msg_id -> bubble
     approvals: new Map(),  // approval_id -> element
     activeTurn: null,
+    lastSeq: 0,
   };
 
   const status = (text, kind) => {
@@ -206,6 +236,8 @@
     }
     for (const session of sessions) {
       const button = el('button', 'session');
+      button.dataset.testid = 'session-item';
+      button.dataset.sessionId = session.session_id;
       button.append(el('div', null, `会话 ${session.session_id.slice(-8)}`));
       button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}`));
       if (session.session_id === state.sessionId) button.classList.add('active');
@@ -232,9 +264,11 @@
     state.pending.clear();
     state.approvals.clear();
     state.activeTurn = null;
+    state.lastSeq = 0;
     $('messages').textContent = '';
     $('send').disabled = false;
     $('cancel').disabled = true;
+    $('details-open').disabled = false;
     try {
       state.sessionInfo = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
       $('title').textContent = `会话 ${sessionId.slice(-8)} · ${state.sessionInfo.agent.id}/v${state.sessionInfo.agent.version}`;
@@ -246,8 +280,23 @@
       status(`加载失败：${error.message}`, 'error');
       return;
     }
+    updateDetails();
     await loadSessions();
     connectEvents(0);
+  }
+
+  function updateDetails() {
+    const info = state.sessionInfo || {};
+    const agent = info.agent ? `${info.agent.id}/v${info.agent.version}` : '—';
+    $('detail-id').textContent = state.sessionId || '—';
+    $('detail-agent').textContent = agent;
+    $('detail-status').textContent = info.status || '—';
+    $('detail-cwd').textContent = info.cwd || '—';
+    $('detail-created').textContent = info.created_at_ms
+      ? new Date(info.created_at_ms).toLocaleString()
+      : '—';
+    $('detail-seq').textContent = String(state.lastSeq || 0);
+    $('detail-turn').textContent = state.activeTurn || '无';
   }
 
   function connectEvents(fromSeq) {
@@ -314,6 +363,8 @@
   }
 
   function handleDurable(envelope) {
+    state.lastSeq = Math.max(state.lastSeq, Number(envelope.seq) || 0);
+    updateDetails();
     const p = envelope.payload || {};
     const data = p.data || {};
     const turnId = envelope.turn_id;
@@ -344,6 +395,7 @@
         break;
       case 'turn_started':
         state.activeTurn = turnId;
+        updateDetails();
         status('模型准备中…', 'busy');
         $('cancel').disabled = false;
         turn(turnId);
@@ -390,6 +442,8 @@
         finishTurn(turnId, `失败：${data.error?.message || '未知错误'}`, null, 'error');
         break;
       case 'session_archived':
+        if (state.sessionInfo) state.sessionInfo.status = 'archived';
+        updateDetails();
         status('会话已归档（只读）');
         $('send').disabled = true;
         $('cancel').disabled = true;
@@ -464,6 +518,8 @@
   function addApproval(data) {
     const item = turn(data.turn_id || state.activeTurn);
     const box = el('div', 'approval');
+    box.dataset.testid = 'approval-card';
+    box.dataset.approvalId = data.approval_id;
     const row = el('div', 'row');
     row.append(el('strong', null, `需要审批：${data.tool_name}`));
     row.append(el('span', `pill ${data.risk}`, data.risk));
@@ -473,7 +529,11 @@
     box.append(el('div', 'tiny', `超时 ${deadline}，默认拒绝`));
     const actions = el('div', 'actions');
     const allow = el('button', 'ok', '允许');
+    allow.dataset.testid = 'approve-button';
+    allow.dataset.approvalId = data.approval_id;
     const deny = el('button', 'danger', '拒绝');
+    deny.dataset.testid = 'deny-button';
+    deny.dataset.approvalId = data.approval_id;
     allow.onclick = () => decide(data.approval_id, 'approve', box, actions);
     deny.onclick = () => decide(data.approval_id, 'deny', box, actions);
     actions.append(allow, deny);
@@ -522,6 +582,7 @@
     status(text, kind === 'ok' ? '' : 'error');
     $('cancel').disabled = true;
     state.activeTurn = null;
+    updateDetails();
     scroll();
   }
 
@@ -584,6 +645,11 @@
   $('new-session').onclick = createSession;
   $('send').onclick = send;
   $('cancel').onclick = cancel;
+  $('details-open').onclick = () => {
+    if (!state.sessionId) return;
+    updateDetails();
+    $('details-dialog').showModal();
+  };
   $('input').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();

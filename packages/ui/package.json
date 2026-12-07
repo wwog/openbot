@@ -5,8 +5,7 @@
   "type": "module",
   "description": "OpenBot shared UI components, developed and documented in Storybook",
   "exports": {
-    ".": "./src/index.ts",
-    "./styles.css": "./src/styles.css"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "storybook": "storybook dev -p 6006",

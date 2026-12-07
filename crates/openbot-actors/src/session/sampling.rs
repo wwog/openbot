@@ -176,7 +176,7 @@ impl TurnWorker {
             capabilities.max_context_tokens,
             self.agent.spec.limits.max_output_tokens,
         )
-        .build(&self.agent.spec, &self.history)
+        .build(&self.agent.spec, &self.agent.skills, &self.history)
     }
 
     fn should_retry(&self, error: &ModelError, emitted: bool, attempt: u32) -> bool {

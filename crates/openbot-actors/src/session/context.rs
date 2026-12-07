@@ -4,6 +4,7 @@
 
 use openbot_core::AgentSpec;
 use openbot_model::{ContentPart, ModelItem};
+use openbot_skills::{DEFAULT_INDEX_BUDGET_CHARS, SkillIndex};
 use sha2::{Digest, Sha256};
 
 /// 组装结果；prompt_hash 进 ContextAssembled 事件。
@@ -35,7 +36,12 @@ impl ContextBuilder {
 
     /// 历史已包含当前 user input；这里只追加 system 前缀并裁剪。
     #[must_use]
-    pub fn build(&self, spec: &AgentSpec, history: &[ModelItem]) -> BuiltContext {
+    pub fn build(
+        &self,
+        spec: &AgentSpec,
+        skills: &SkillIndex,
+        history: &[ModelItem],
+    ) -> BuiltContext {
         let mut system = spec
             .prompt
             .system
@@ -49,6 +55,15 @@ impl ContextBuilder {
             system.push(ModelItem::system(format!(
                 "Project instructions:\n{project}"
             )));
+        }
+        let skills_budget = if spec.skills.max_index_chars == 0 {
+            DEFAULT_INDEX_BUDGET_CHARS
+        } else {
+            spec.skills.max_index_chars
+        };
+        let skills_index = skills.render_index(skills_budget);
+        if !skills_index.trim().is_empty() {
+            system.push(ModelItem::system(skills_index));
         }
 
         let budget = self

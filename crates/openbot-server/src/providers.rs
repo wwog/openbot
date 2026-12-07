@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_core::{
-    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, McpServerRef, ModelRef, PromptPlan,
-    ToolPolicy,
+    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, CodeModePolicy, McpServerRef,
+    ModelRef, PromptPlan, SkillPolicy, ToolPolicy,
 };
+use openbot_js::{CodeMode, CodeModeConfig, EXEC_TOOL_NAME, ToolRegistryBridge, exec_tool};
 use openbot_model::{ModelConfig, ModelProvider};
 use openbot_model_grok::GrokModel;
+use openbot_skills::SkillIndex;
 use openbot_tools::{ApplyPatchTool, ShellTool, ToolRegistry};
 
 use crate::config::ServerConfig;
@@ -29,6 +31,16 @@ pub enum ProviderError {
     InvalidAgentSpec(String),
     #[error("tool {0} is not registered")]
     UnknownTool(String),
+    #[error("skills are configured but `load_skill` is not enabled in OPENBOT_TOOLS")]
+    SkillToolNotAllowed,
+    #[error("code mode is enabled but `exec` is not enabled in OPENBOT_TOOLS")]
+    CodeModeToolNotAllowed,
+    #[error("code mode tool {0} is not registered")]
+    UnknownCodeModeTool(String),
+    #[error("code mode tool {0} is not enabled in OPENBOT_TOOLS")]
+    CodeModeNestedToolNotAllowed(String),
+    #[error("failed to register tool: {0}")]
+    ToolRegistration(String),
 }
 
 /// provider 构造结果。
@@ -81,23 +93,72 @@ fn builtin_registry() -> ToolRegistry {
     registry
 }
 
-/// 启动期构建：内置工具 + AgentSpec.mcp 中配置的 MCP server。
+/// 启动期构建：内置工具 + skills loader + AgentSpec.mcp 中配置的 MCP server。
 pub async fn build_tools(
     config: &ServerConfig,
     mcp_servers: &[McpServerRef],
+    skills: Arc<SkillIndex>,
+    code_mode: &CodeModePolicy,
 ) -> Result<BuiltTools, ProviderError> {
     let connector = StdioMcpConnector::new(Duration::from_millis(config.mcp_timeout_ms));
-    build_tools_with(config, mcp_servers, &connector).await
+    build_tools_with(config, mcp_servers, skills, code_mode, &connector).await
 }
 
 /// 可注入 connector 的构建入口；server 契约测试使用进程内 fake。
 pub async fn build_tools_with(
     config: &ServerConfig,
     mcp_servers: &[McpServerRef],
+    skills: Arc<SkillIndex>,
+    code_mode: &CodeModePolicy,
     connector: &dyn McpToolConnector,
 ) -> Result<BuiltTools, ProviderError> {
     let mut registry = builtin_registry();
+    let load_skill_allowed = config
+        .allowed_tools
+        .iter()
+        .any(|name| name == openbot_skills::LOAD_SKILL_TOOL_NAME);
+    if !skills.is_empty() && !load_skill_allowed {
+        // prompt index 会告诉模型调用 load_skill；工具不可见会让 index 变成谎话。
+        return Err(ProviderError::SkillToolNotAllowed);
+    }
+    if load_skill_allowed {
+        // 即使当前目录没有 skill，也注册 loader；后续目录出现 skill 时无需重启配置。
+        registry
+            .register(openbot_skills::load_skill_tool(skills))
+            .map_err(|error| ProviderError::ToolRegistration(error.to_string()))?;
+    }
     let report = register_mcp_tools(&mut registry, mcp_servers, connector).await;
+
+    if code_mode.enabled {
+        if !config
+            .allowed_tools
+            .iter()
+            .any(|name| name == EXEC_TOOL_NAME)
+        {
+            return Err(ProviderError::CodeModeToolNotAllowed);
+        }
+        // 嵌套 registry 只含显式 allowlist 的工具，且不含 exec，避免递归。
+        let mut nested = ToolRegistry::new();
+        for name in &code_mode.tools {
+            if !config.allowed_tools.iter().any(|allowed| allowed == name) {
+                // 不允许 code mode 越过 Agent 的工具策略获得额外能力。
+                return Err(ProviderError::CodeModeNestedToolNotAllowed(name.clone()));
+            }
+            let tool = registry
+                .get(name)
+                .ok_or_else(|| ProviderError::UnknownCodeModeTool(name.clone()))?;
+            nested
+                .register(tool)
+                .map_err(|error| ProviderError::ToolRegistration(error.to_string()))?;
+        }
+        let bridge = ToolRegistryBridge::new(Arc::new(nested), tokio::runtime::Handle::current());
+        registry
+            .register(exec_tool(
+                CodeMode::new(CodeModeConfig::default()),
+                Arc::new(bridge),
+            ))
+            .map_err(|error| ProviderError::ToolRegistration(error.to_string()))?;
+    }
 
     // 有 server 降级时，允许 allowlist 中的 mcp__ 工具缺失（运行期不可见）；
     // 内置工具名仍然 fail fast，避免拼写错误静默通过。
@@ -190,6 +251,15 @@ pub fn agent_spec(config: &ServerConfig, model: ModelRef) -> AgentSpec {
         approval: config.approval.clone(),
     })
     .with_mcp(config.mcp_servers.clone())
+    .with_skills(SkillPolicy {
+        roots: config.skill_roots.clone(),
+        allow: Vec::new(),
+        max_index_chars: 0,
+    })
+    .with_code_mode(CodeModePolicy {
+        enabled: config.code_mode,
+        tools: config.code_mode_tools.clone(),
+    })
     .with_limits(AgentLimits {
         max_steps: config.max_steps,
         max_tool_calls: config.max_tool_calls,

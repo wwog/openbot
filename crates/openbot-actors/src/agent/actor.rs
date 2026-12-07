@@ -27,6 +27,10 @@ pub struct AgentHealthInfo {
     pub tool_count: usize,
     /// AgentSpec 中配置的 MCP server 数；不代表当前已连接。
     pub mcp_server_count: usize,
+    /// 已索引的 skill 数；issues 单独计数。
+    pub skill_count: usize,
+    pub skill_issue_count: usize,
+    pub code_mode_enabled: bool,
     pub content_hash: String,
 }
 
@@ -77,6 +81,9 @@ impl Message<AgentHealth> for AgentActor {
                 .definitions(&self.resolved.spec.tools)
                 .len(),
             mcp_server_count: self.resolved.mcp.len(),
+            skill_count: self.resolved.skills.len(),
+            skill_issue_count: self.resolved.skills.issues().len(),
+            code_mode_enabled: self.resolved.code_mode.enabled,
             content_hash: self.resolved.spec.content_hash.clone(),
         }
     }

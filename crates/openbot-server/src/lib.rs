@@ -20,6 +20,7 @@ use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit
 use openbot_core::{AgentRef, AgentSpec, BotId};
 use openbot_gateway::{BotGateway, GatewayState, router};
 use openbot_memory::FileMemoryStore;
+use openbot_skills::SkillIndex;
 use openbot_store::{
     FileBindingStore, FileConversationStore, FileSessionLog, FileSessionRecordStore, SessionLog,
     SessionRecordStore,
@@ -40,6 +41,10 @@ pub struct ServerApp {
     pub bot_bus: BotBus,
     /// 启动期 MCP 连接结果；供组合方观测降级。
     pub mcp: McpStartupReport,
+    /// 启动期扫描的 skills 索引；issues 可观测。
+    pub skills: Arc<SkillIndex>,
+    /// 统一工具目录（含 MCP/skills/exec）；供组合方观测与执行。
+    pub tools: Arc<ToolRegistry>,
 }
 
 /// A2A 组合参数；TaskStore 由组合根提供。
@@ -64,7 +69,8 @@ pub enum ServerError {
 pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let (agent, providers) = build_agent(config)?;
     let bot_spec = build_bot_spec(config, agent.agent_ref());
-    let built_tools = build_tools(config, &agent.mcp).await?;
+    let skills = Arc::new(SkillIndex::load_roots(&config.skill_roots));
+    let built_tools = build_tools(config, &agent.mcp, skills.clone(), &agent.code_mode).await?;
     tokio::fs::create_dir_all(&config.data_dir)
         .await
         .map_err(|error| ServerError::DataDir(error.to_string()))?;
@@ -105,6 +111,7 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     .await
     .map(|mut app| {
         app.mcp = built_tools.mcp;
+        app.skills = skills;
         app
     })
 }
@@ -129,6 +136,7 @@ pub async fn compose_with(
         .await
         .map_err(|error| ServerError::Records(error.to_string()))?;
     let default_agent = agent.agent_ref();
+    let app_tools = tools.clone();
     let default_bot_id = bots
         .specs
         .first()
@@ -179,6 +187,8 @@ pub async fn compose_with(
         default_agent,
         bot_bus,
         mcp: McpStartupReport::default(),
+        skills: Arc::new(SkillIndex::default()),
+        tools: app_tools,
     })
 }
 

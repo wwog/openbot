@@ -135,6 +135,18 @@ impl SkillIndex {
         self.skills.iter().find(|skill| skill.name == name)
     }
 
+    /// 按 AgentSpec.skills.allow 过滤；空 allow 表示全部保留。
+    #[must_use]
+    pub fn with_allowlist(mut self, allow: &[String]) -> Self {
+        if allow.is_empty() {
+            return self;
+        }
+        let allowed = allow.iter().map(String::as_str).collect::<HashSet<_>>();
+        self.skills
+            .retain(|skill| allowed.contains(skill.name.as_str()));
+        self
+    }
+
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
         self.skills

@@ -159,6 +159,27 @@ fn single_skill_root_and_missing_root_are_supported() {
 }
 
 #[test]
+fn allowlist_filters_discovered_skills() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    write_skill(root, "alpha", &skill_contents("alpha", "Alpha", "body"));
+    write_skill(root, "beta", &skill_contents("beta", "Beta", "body"));
+
+    let index = SkillIndex::load(root).with_allowlist(&["beta".to_owned()]);
+    assert_eq!(index.names(), ["beta"]);
+    assert_eq!(
+        index.load_body("alpha").unwrap_err(),
+        SkillLoadError::UnknownSkill {
+            name: "alpha".to_owned()
+        }
+    );
+    assert_eq!(
+        SkillIndex::load(root).with_allowlist(&[]).names(),
+        ["alpha", "beta"]
+    );
+}
+
+#[test]
 fn duplicate_names_keep_the_first_skill_and_record_an_issue() {
     let temp = tempdir().unwrap();
     let root = temp.path();

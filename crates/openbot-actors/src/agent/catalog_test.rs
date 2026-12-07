@@ -1,6 +1,9 @@
+use std::fs;
 use std::sync::Arc;
 
-use openbot_core::{AgentId, ApprovalPolicy, McpServerRef, ModelRef, PromptPlan, ToolPolicy};
+use openbot_core::{
+    AgentId, ApprovalPolicy, McpServerRef, ModelRef, PromptPlan, SkillPolicy, ToolPolicy,
+};
 use openbot_testkit::fake_model::FakeModelProvider;
 
 use super::*;
@@ -97,6 +100,37 @@ fn resolve_snapshots_mcp_servers_from_the_spec() {
     assert_eq!(resolved.mcp.len(), 1);
     assert_eq!(resolved.mcp.server_names(), vec!["filesystem"]);
     assert!(!resolved.mcp.is_empty());
+}
+
+#[test]
+fn resolve_builds_a_filtered_skill_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let skills_root = temp.path().join("skills");
+    for (name, body) in [("alpha", "alpha body"), ("beta", "beta body")] {
+        let directory = skills_root.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} skill\n---\n{body}\n"),
+        )
+        .unwrap();
+    }
+
+    let mut spec = spec(1).with_skills(SkillPolicy {
+        roots: vec![skills_root],
+        allow: vec!["beta".to_owned()],
+        max_index_chars: 0,
+    });
+    spec.content_hash = spec.compute_content_hash();
+
+    let mut catalog = AgentCatalog::new();
+    let reference = catalog.register(spec).expect("register");
+    let resolved = catalog
+        .resolve(&reference, &resolver(), Arc::new(ToolRegistry::new()), 0)
+        .expect("resolve");
+
+    assert_eq!(resolved.skills.names(), ["beta"]);
+    assert_eq!(resolved.skills.load_body("beta").unwrap().body, "beta body");
 }
 
 #[test]

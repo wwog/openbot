@@ -11,8 +11,10 @@ openbot-a2a = { workspace = true }
 openbot-actors = { workspace = true }
 openbot-core = { workspace = true }
 openbot-gateway = { workspace = true }
+openbot-js = { workspace = true }
 openbot-memory = { workspace = true }
 openbot-mcp = { workspace = true }
+openbot-skills = { workspace = true }
 openbot-model = { workspace = true }
 openbot-model-grok = { workspace = true }
 openbot-store = { workspace = true }
@@ -33,6 +35,7 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 futures-util = { workspace = true }
+headless_chrome = "1.0"
 openbot-testkit = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tempfile = "3"

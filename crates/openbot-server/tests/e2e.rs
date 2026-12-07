@@ -292,6 +292,70 @@ async fn cancel_over_http_stops_a_hanging_model() {
 }
 
 #[tokio::test]
+async fn ui_page_and_session_api_expose_the_browser_contract() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        Vec::new(),
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    let html = client
+        .get(url(&server, "/"))
+        .send()
+        .await
+        .expect("ui page")
+        .text()
+        .await
+        .expect("html");
+    for needle in [
+        "data-testid=\"session-list\"",
+        "data-testid=\"message-input\"",
+        "data-testid=\"send-button\"",
+        "approve-button",
+        "data-testid=\"session-details\"",
+        "id=\"details-dialog\"",
+        "id=\"messages\"",
+    ] {
+        assert!(html.contains(needle), "UI contract missing {needle}");
+    }
+
+    let session = create_session(&client, &server).await;
+    let sessions: Value = client
+        .get(url(&server, "/api/sessions"))
+        .send()
+        .await
+        .expect("sessions")
+        .json()
+        .await
+        .expect("sessions json");
+    let listed = sessions
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|item| item["session_id"] == session.to_string())
+        .expect("created session listed");
+    assert!(listed["agent"]["id"].is_string());
+    assert!(listed["status"].is_string());
+
+    let detail: Value = client
+        .get(url(&server, &format!("/api/sessions/{session}")))
+        .send()
+        .await
+        .expect("detail")
+        .json()
+        .await
+        .expect("detail json");
+    assert_eq!(detail["session_id"], session.to_string());
+    assert!(detail["cwd"].is_string());
+    assert!(detail["created_at_ms"].is_number());
+}
+
+#[tokio::test]
 async fn approval_over_http_resumes_the_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let tool_call = openbot_model::ModelToolCall {
