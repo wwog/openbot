@@ -2568,6 +2568,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "openbot-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "openbot-core",
+ "openbot-model",
+ "openbot-tools",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "openbot-memory"
 version = "0.1.0"
 dependencies = [

@@ -189,6 +189,29 @@ M5 已知边界（不阻塞 M6）：
 - remote 传输未做 peer allowlist/身份校验/TLS；部署层负责。
 - `Subscribe` 在本地 NodeActor 启动 source→peer 转发；不是远端反向命令。
 
+## 2.5 M6 清单与边界
+
+已完成（MCP 最小切片）：
+
+- `openbot-mcp`：MCP stdio 客户端，`initialize`/`notifications/initialized`、`tools/list`（cursor 分页、
+  游标循环检测、页数/工具数上限）、`tools/call`；请求 id 乱序关联，写读均有超时。
+- 工具目录：`mcp__{server}__{tool}` 名称映射（非法字符替换、超长稳定哈希截断）、inputSchema 校验与缺省、
+  annotations → 风险（destructive > readOnly）、重复模型名跳过并记录 `McpCatalogIssue`。
+- Tool 适配：raw 名称回传、text/image 内容块映射、audio/resource 等显式文本标记、结构化输出回退、
+  输出预算截断；注册进 `ToolRegistry` 后走统一的超时/取消/审批路径。
+- 显式降级：tools capability 缺失、未知协议版本、server JSON-RPC error、server→client 请求
+  （回 `METHOD_NOT_FOUND` 并发布通知）、transport EOF、超时/取消都返回结构化 `McpError`；
+  子进程崩溃经适配器变为 `ToolError::Unavailable`，不挂起 turn。
+- 契约测试：initialize/tools wire golden、分页与游标循环、乱序并发响应、超时清理 + `notifications/cancelled`、
+  capability/版本门禁、真实 stdio 子进程 round-trip 与崩溃恢复。
+
+M6 已知边界（不阻塞下一阶段）：
+
+- MCP server 配置尚未接入 `AgentSpec`/`ResolvedAgent` 与 server 的工具构建；当前是库级 API。
+- `notifications/tools/list_changed` 只转发，不自动刷新目录；resources/prompts、HTTP/OAuth transport、
+  server→client sampling/roots 未实现。
+- skills（`SKILL.md` 索引/渐进加载）、boa code mode、完整 UI 仍待做。
+
 ## 3. 架构偏差（需在后续阶段收敛）
 
 | 偏差 | 现状 | 收敛计划 |
@@ -208,9 +231,13 @@ M5 已知边界（不阻塞 M6）：
 | M3 | A2A server + Agent Card + TaskStore（已完成） | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
 | M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
 | M5 | kameo remote + NodeActor + EventSink（已完成；跨进程 placement 边界） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
-| M6 | MCP + skills + boa code mode + 完整 UI | 降级/预算终止可测；安全测试通过 |
+| M6 | MCP + skills + boa code mode + 完整 UI（MCP client/catalog 已完成；其余待做） | 降级/预算终止可测；安全测试通过 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
+
+前端：根目录 `package.json` + `pnpm-workspace.yaml` 管理 pnpm workspace；`packages/ui`
+采用 React 19 + Vite 8 + Tailwind CSS 4 + Storybook 11（示例组件与 story 已跑通）；
+`packages/app` 为占位目录，M6 的完整 UI 在其中消费 `@openbot/ui`。
 
 ## 5. 开放问题
 
@@ -222,8 +249,7 @@ M5 已知边界（不阻塞 M6）：
 4. **Code mode 信任级别**：模型生成脚本默认 in-process 还是 subprocess？
 5. **Agent 升级 UX**：active session 是否允许显式升级，还是只能新 Session？
 6. **远程放置**：v1 只支持显式 placement，还是自动选择？
-7. **UI 技术栈**：只定事件契约，前端框架后定；当前是原生 HTML/JS。
-8. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
+7. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
 
 ## 6. 复现命令
 

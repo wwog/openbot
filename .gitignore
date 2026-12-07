@@ -1,3 +1,8 @@
 .env
 target/
 *.log
+
+# frontend monorepo (packages/)
+node_modules/
+storybook-static/
+*.tsbuildinfo

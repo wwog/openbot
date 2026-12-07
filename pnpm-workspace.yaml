@@ -1,0 +1,7 @@
+packages:
+  - "packages/ui"
+  - "packages/app"
+
+# Storybook 的 Vite builder 依赖 esbuild 的平台二进制，安装脚本必须放行。
+allowBuilds:
+  esbuild: true

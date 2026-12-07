@@ -1,0 +1,9 @@
+{
+  "name": "openbot",
+  "private": true,
+  "description": "OpenBot: Rust Agent SDK and frontend workspace",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

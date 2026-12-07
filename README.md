@@ -5,12 +5,15 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - 目标架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 实现进度与已知限制：[docs/roadmap.md](docs/roadmap.md)
 
-## 当前能力（M0 + M1）
+## 当前能力（M0–M5；M6 MCP 客户端）
 
 - `openbot-core`：Session/Turn/Agent 类型、turn 状态机、durable 事件、审批策略。
 - `openbot-model` / `openbot-model-grok`：Chat Completions / Responses / Anthropic Messages 协议层。
 - `openbot-store`：每 session append-only JSONL、seq 校验、崩溃后尾部半条恢复、目录记录。
 - `openbot-tools`：`shell`、`apply_patch`，含超时、panic 隔离、输出截断与路径边界。
+- `openbot-mcp`（M6 最小切片）：MCP stdio 客户端（initialize / tools.list / tools.call、分页、超时与取消）、
+  `mcp__{server}__{tool}` 目录映射与 Tool 适配；能力缺失、未知协议版本、server 错误、子进程退出
+  均返回结构化 `McpError` 或 `ToolError::Unavailable`，不静默返回空目录。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
 - `openbot-actors::bot`：每 conversation 一个 BotActor；`emit_decision` 结构化路由（硬上限 2 轮）、
   conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
@@ -115,6 +118,7 @@ crates/
   openbot-tools     工具契约与内置工具
   openbot-memory    长期记忆 + provenance
   openbot-a2a       Agent Card + JSON-RPC + TaskStore
+  openbot-mcp        MCP stdio client + tool catalog
   openbot-actors    Supervisor/Session/Writer/Worker + Bot
   openbot-gateway   HTTP/SSE/UI
   openbot-server    组合根与二进制
@@ -127,6 +131,6 @@ docs/
 ## 已知限制
 
 M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
-仍是边界；M6（MCP、skills、code mode、完整 UI）尚未实现；A2A 侧审批续接/task continuation/
-Agent Card 鉴权未做。
+仍是边界；M6 只完成了 MCP client/catalog（server 配置接入、skills、code mode、完整 UI 待做）；
+A2A 侧审批续接/task continuation/Agent Card 鉴权未做。
 memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。
