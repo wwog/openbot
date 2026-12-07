@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use openbot_model::{
-    ContentPart as ModelContentPart, HostedTool as ModelHostedTool,
-    LengthPolicy as ModelLengthPolicy, ModelItem, ModelProtocol, ModelRequest, ModelToolCall,
-    ProviderState, ReasoningEffort, ToolChoice as ModelToolChoice, ToolDefinition,
+    ContentPart as ModelContentPart, DiagnosticKind, HostedTool as ModelHostedTool,
+    LengthPolicy as ModelLengthPolicy, ModelCapabilities, ModelEvent, ModelItem, ModelProtocol,
+    ModelRequest, ModelToolCall, ProviderState, ReasoningEffort, ToolChoice as ModelToolChoice,
+    ToolDefinition,
 };
 use xai_grok_sampling_types::{
     AssistantItem, BackendToolCallItem, ContentPart as GrokContentPart, ConversationItem,
@@ -73,6 +74,69 @@ pub(crate) fn build_request(
         length_policy: map_length_policy(request.length_policy),
         ..ConversationRequest::default()
     })
+}
+
+/// 请求里被 adapter 降级的部分；发送前作为 `Diagnostic::Degraded` 交给调用方。
+///
+/// 只报告「形状被改写」的工具：Freeform 变成 JSON function，Namespace 被拍平。
+/// 真正的拒绝仍走 `build_request` 的错误，不在这里假装成功。
+pub(crate) fn degraded_diagnostics(
+    request: &ModelRequest,
+    capabilities: &ModelCapabilities,
+) -> Vec<ModelEvent> {
+    let mut diagnostics = Vec::new();
+    for tool in &request.tools {
+        collect_tool_degradations(tool, "", capabilities, &mut diagnostics);
+    }
+    diagnostics
+}
+
+fn collect_tool_degradations(
+    tool: &ToolDefinition,
+    prefix: &str,
+    capabilities: &ModelCapabilities,
+    diagnostics: &mut Vec<ModelEvent>,
+) {
+    match tool {
+        ToolDefinition::Function { .. } => {}
+        ToolDefinition::Freeform { name, .. } => {
+            if !capabilities.freeform_tools {
+                diagnostics.push(ModelEvent::Diagnostic {
+                    kind: DiagnosticKind::Degraded,
+                    payload: serde_json::json!({
+                        "feature": "freeform_tools",
+                        "tool": qualify(prefix, name),
+                        "action": "mapped_to_function_schema",
+                    }),
+                });
+            }
+        }
+        ToolDefinition::Namespace { name, tools, .. } => {
+            let visible_name = qualify(prefix, name);
+            if !capabilities.tool_namespaces {
+                diagnostics.push(ModelEvent::Diagnostic {
+                    kind: DiagnosticKind::Degraded,
+                    payload: serde_json::json!({
+                        "feature": "tool_namespaces",
+                        "tool": visible_name,
+                        "action": "flattened_to_function_names",
+                        "separator": "__",
+                    }),
+                });
+            }
+            for nested in tools {
+                collect_tool_degradations(nested, &visible_name, capabilities, diagnostics);
+            }
+        }
+    }
+}
+
+fn qualify(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}__{name}")
+    }
 }
 
 fn map_item(

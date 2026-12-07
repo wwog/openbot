@@ -1,7 +1,13 @@
 use super::*;
-use openbot_model::{ContentPart, ImageSource, ModelItem, ModelRequest, ToolDefinition};
+use openbot_model::{
+    ContentPart, ImageSource, ModelConfig, ModelItem, ModelRequest, ToolDefinition,
+};
 use serde_json::json;
 use xai_grok_sampling_types::{reasoning_item_text, synthesized_reasoning_item};
+
+fn caps(protocol: ModelProtocol) -> ModelCapabilities {
+    crate::capabilities::capabilities(&ModelConfig::new(protocol, "http://x", "k", "m"))
+}
 
 #[test]
 fn multiple_system_messages_are_kept() {
@@ -157,4 +163,75 @@ fn stop_sequences_are_explicitly_rejected() {
         build_request("m", ModelProtocol::ChatCompletions, None, None, request).unwrap_err(),
         ConvertError::StopSequences
     );
+}
+
+#[test]
+fn freeform_tool_emits_degraded_diagnostic() {
+    let request = ModelRequest {
+        tools: vec![ToolDefinition::Freeform {
+            name: "apply_patch".to_string(),
+            description: None,
+            format: "patch".to_string(),
+        }],
+        ..ModelRequest::default()
+    };
+    let diagnostics = degraded_diagnostics(&request, &caps(ModelProtocol::Responses));
+    assert_eq!(diagnostics.len(), 1);
+    let ModelEvent::Diagnostic { kind, payload } = &diagnostics[0] else {
+        panic!("expected degraded diagnostic");
+    };
+    assert_eq!(*kind, DiagnosticKind::Degraded);
+    assert_eq!(payload["feature"], "freeform_tools");
+    assert_eq!(payload["tool"], "apply_patch");
+    assert_eq!(payload["action"], "mapped_to_function_schema");
+}
+
+#[test]
+fn function_tool_emits_no_diagnostic() {
+    let request = ModelRequest {
+        tools: vec![ToolDefinition::Function {
+            name: "shell".to_string(),
+            description: None,
+            parameters: json!({"type": "object"}),
+        }],
+        ..ModelRequest::default()
+    };
+    assert!(degraded_diagnostics(&request, &caps(ModelProtocol::ChatCompletions)).is_empty());
+}
+
+#[test]
+fn namespace_and_nested_freeform_emit_qualified_diagnostics() {
+    let request = ModelRequest {
+        tools: vec![ToolDefinition::Namespace {
+            name: "mcp".to_string(),
+            description: None,
+            tools: vec![ToolDefinition::Namespace {
+                name: "fs".to_string(),
+                description: None,
+                tools: vec![ToolDefinition::Freeform {
+                    name: "edit".to_string(),
+                    description: None,
+                    format: "patch".to_string(),
+                }],
+            }],
+        }],
+        ..ModelRequest::default()
+    };
+    let diagnostics = degraded_diagnostics(&request, &caps(ModelProtocol::ChatCompletions));
+    let payloads: Vec<_> = diagnostics
+        .iter()
+        .map(|event| match event {
+            ModelEvent::Diagnostic { kind, payload } => {
+                assert_eq!(*kind, DiagnosticKind::Degraded);
+                payload.clone()
+            }
+            other => panic!("expected diagnostic, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(payloads.len(), 3);
+    assert_eq!(payloads[0]["tool"], "mcp");
+    assert_eq!(payloads[0]["feature"], "tool_namespaces");
+    assert_eq!(payloads[1]["tool"], "mcp__fs");
+    assert_eq!(payloads[2]["tool"], "mcp__fs__edit");
+    assert_eq!(payloads[2]["feature"], "freeform_tools");
 }

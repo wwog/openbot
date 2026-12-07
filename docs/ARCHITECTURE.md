@@ -926,7 +926,7 @@ pub trait ModelProvider: Send + Sync {
 type ModelEventStream = Pin<Box<dyn Stream<Item = ModelEvent> + Send>>;
 ```
 
-- `stream()` 的 `Err` 只用于 preflight/建连前错误；流内错误走 `Failed` 事件。
+- `stream()` 的 `Err` 只用于 preflight/建流前错误（含建连与 HTTP 状态）；流内错误走 `Failed` 事件。
 - `capabilities()` 是不可变声明；adapter 构造后不再变化。
 - `cancel` 必须贯穿连接、读流和 decode；drop stream 等价取消。
 
@@ -1147,9 +1147,10 @@ enum DeltaChannel { Text, Reasoning, Narration }
 - `Completed.response.items` 是权威；delta 只是实时展示。重连/回放以 `ModelResponse` 为准。
 - `Delta` 必须带 `item_index/part_index`；文本/推理/叙述分开，`Narration` 不混进 `Text`。
 - `item_index` 对应 `Completed.response.items` 的下标；`part_index` 是 item 内 content 顺序；`tool_index` 是 assistant `tool_calls` 的下标。
+- `item_index` 是流式预测值：Responses 的 backend tool 若在文本之后才出现，早先 delta 不回溯改号；`Completed.response.items` 始终是权威。
 - `ToolCallDelta` 的 `id/name` 可能只在首块出现；最终以 `Completed.response` 的完整 tool_calls 为准。
 - `ResponseStarted` 可选；provider 不提供时跳过，但 `Started` 必须先于任何 delta。
-- `Diagnostic` 承载 provider metadata、图片被剥离、doom-loop 信号、降级；不属于会话内容。
+- `Diagnostic` 承载 provider metadata、图片被剥离、doom-loop 信号、降级；不属于会话内容。请求期已知的降级可以先于 `Started` 送达。
 - 消费者 drop stream = 取消；adapter 必须 abort HTTP，不留下后台 task。
 - 取消且消费者仍在读：发 `Failed { kind: Cancelled }`；stream 已 drop 则不保证终态，由 TurnWorker 记录 Cancelled。
 - 终态与取消竞争：第一个终态赢；终态后的取消是 no-op，迟到的 `Completed` 必须丢弃。

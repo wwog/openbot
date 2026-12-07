@@ -1,5 +1,6 @@
 //! 由 ModelConfig 推导 adapter 能力。
-//! 能力按 protocol + model 变化；这里保守声明，真实支持由 contract tests 兜底。
+//! 能力按 protocol + model 变化；只声明本 adapter 真能映射的能力，
+//! 线协议支持但 conversation 层表达不了的（freeform/namespace/hosted 子类）一律 false。
 //! 不发起网络请求。
 
 use openbot_model::{
@@ -42,20 +43,18 @@ pub(crate) fn capabilities(config: &ModelConfig) -> ModelCapabilities {
             caps.prompt_cache.automatic = true;
         }
         ModelProtocol::Responses => {
-            caps.freeform_tools = true;
-            caps.tool_namespaces = true;
-            caps.tool_search = true;
             caps.reasoning = ReasoningSupport {
                 summary: true,
                 signature: false,
                 encrypted: true,
                 replay_required: true,
             };
+            // 只声明 ConversationRequest 真能表达的 hosted tool；CodeInterpreter /
+            // ToolSearch 在 grok 的 conversation 层没有映射，声明为 true 会误导上游。
             caps.hosted_tools = HostedToolMask {
                 web_search: true,
                 x_search: true,
-                code_interpreter: true,
-                tool_search: true,
+                ..HostedToolMask::default()
             };
             caps.structured_output.native = true;
             caps.prompt_cache.key = true;

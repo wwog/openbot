@@ -1,6 +1,6 @@
 //! 模型协议端口：TurnWorker 只依赖这个 trait。
 //! 具体 adapter 隐藏 HTTP、鉴权和 provider 类型。
-//! stream() 的 Err 只用于 preflight/建连前错误；流内错误走 Failed 事件。
+//! stream() 的 Err 只用于 preflight/建流前错误（含建连与 HTTP 状态）；流内错误走 Failed 事件。
 
 use std::pin::Pin;
 

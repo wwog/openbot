@@ -4,26 +4,28 @@
 
 ## 0. 当前状态
 
-协议层首轮 P0 已落地：
+协议层 P0 + P1 已落地（2026-12-07）：
 
 - `ModelItem` / `ModelResponse` / `ProviderState`
 - reasoning / signature 往返
 - 多 system
-- Responses mock contract
-- 完整 stop / usage / metrics
 - 图片与 tool result 图片映射
 - hosted tool 事件映射
-- `Retrying` 从协议事件移除；重试归 TurnWorker
-- `cargo test --workspace`：42 passed
-- DeepSeek Chat / Messages 文本与 tool roundtrip 已 live 验证
+- `total_timeout` 覆盖建连与整个事件流；请求 `metadata.deadline` 只能收紧
+- 取消在消费者仍读取时发唯一 `Failed(Cancelled)`；终态后零事件
+- streaming `item_index` 按「reasoning → backend tool → assistant」预测，并与 `Completed.items` 对齐
+- Freeform / Namespace 降级发 `Diagnostic::Degraded`
+- 能力表只声明 conversation 层真能映射的能力
+- 429/5xx/401/断流/总超时 mock 混沌测试；错误分类带 status / retry_after / phase
+- 真实流取消在 DeepSeek Chat / Messages live 通过
+- 图片 user content 在 DeepSeek Chat / Messages 均 live 通过
+- `cargo test --workspace`：73 passed
 
-仍属 P1：
+仍待验证 / 已知限制：
 
-- `total_timeout` 尚未在流上强制
-- streaming `item_index` 尚未与最终 items 对齐
-- hosted tool / 图片尚未 live smoke
-- Freeform 降级诊断尚未发事件
-- TurnWorker 重试、预算、turn 集成尚未开始
+- hosted web_search 的 live smoke 需要支持 Responses + hosted tool 的真实 key；mock contract 已覆盖
+- Responses 若在文本之后才出现 backend tool，早先 delta 的 `item_index` 不会回溯改号；`Completed.response.items` 是权威
+- TurnWorker 重试、预算、turn 集成尚未开始（下一里程碑）
 
 ## 1. 里程碑
 
@@ -58,24 +60,17 @@
 | Completed 细节 | `convert_response.rs` | 与 grok `ConversationResponse` 字段对账 |
 | 便携性 | `Cargo.toml` / `Cargo.lock` | `cargo metadata --locked` + clean checkout |
 
-### 2.2 P1
+### 2.2 P1（已完成）
 
-- `total_timeout` 流上强制
-- streaming `item_index` 与最终 items 对齐
-- hosted tool / 图片 live smoke
-- Freeform 降级 `Diagnostic`
-- 真实 provider 的 429/5xx/断流/取消混沌测试
+| P1 | 落点 | 验收 |
+|---|---|---|
+| `total_timeout` 流上强制 | `client.rs` GuardState | 卡死/首 token 后超时 mock；请求 deadline 只能收紧 |
+| streaming `item_index` 对齐 | `convert_event.rs` EventMapper | Chat/Messages/Responses contract 断言 delta 序号 = `Completed.items` 下标 |
+| hosted tool / 图片 live smoke | `tests/*_contract.rs`、`examples/*` | 图片双协议 live 通过；hosted mock 通过，live 需真实 key |
+| Freeform 降级 `Diagnostic` | `convert_request.rs` | 降级事件先于 `Started`；嵌套 namespace 用全名 |
+| 429/5xx/断流/取消混沌测试 | `tests/chaos_contract.rs` | 分类 / retry_after / 唯一终态 / emitted_output |
 
-执行顺序：
-
-```text
-1. 规范类型 + 单元测试
-2. request 映射 + 多 system + tool result/images
-3. response/event/error 映射 + reasoning/ProviderState
-4. Responses mock contract
-5. 删除 Retrying，补 emitted_output/retry_after
-6. Chat/Messages live smoke + clean --locked 构建
-```
+下一阶段：M0/M1 的 `core` Turn/Event/Outcome、`SessionActor + SessionWriter + TurnWorker`（重试/预算）、SSE 与最小 UI。
 
 ## 3. 最小可运行切片
 

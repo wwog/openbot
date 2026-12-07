@@ -19,8 +19,24 @@ fn responses_declares_reasoning_and_hosted_tools() {
     assert!(caps.reasoning.replay_required);
     assert!(caps.reasoning.encrypted);
     assert!(caps.hosted_tools.web_search);
-    assert!(caps.freeform_tools);
+    assert!(caps.hosted_tools.x_search);
     assert!(caps.prompt_cache.key);
+}
+
+#[test]
+fn capabilities_do_not_claim_conversation_layer_gaps() {
+    for protocol in [
+        ModelProtocol::ChatCompletions,
+        ModelProtocol::Responses,
+        ModelProtocol::Messages,
+    ] {
+        let caps = capabilities(&config(protocol));
+        assert!(!caps.freeform_tools, "{protocol:?}");
+        assert!(!caps.tool_namespaces, "{protocol:?}");
+        assert!(!caps.tool_search, "{protocol:?}");
+        assert!(!caps.hosted_tools.code_interpreter, "{protocol:?}");
+        assert!(!caps.hosted_tools.tool_search, "{protocol:?}");
+    }
 }
 
 #[test]
