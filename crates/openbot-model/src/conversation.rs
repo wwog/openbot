@@ -70,19 +70,26 @@ impl ModelItem {
 }
 
 /// 消息内容块。
+///
+/// 使用 adjacent tagging（`type` + `content`）：`Text(String)` 是 newtype variant，
+/// internally tagged 会把 `{"type":"text","content":"..."}` 写成无法反序列化的形式。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", content = "content", rename_all = "snake_case")]
 pub enum ContentPart {
     Text(String),
-    Image {
-        media_type: String,
-        source: ImageSource,
-    },
+    Image(ImageContent),
 }
 
-/// 图片来源。
+/// 图片内容；`source` 决定 URL 还是 base64。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+pub struct ImageContent {
+    pub media_type: String,
+    pub source: ImageSource,
+}
+
+/// 图片来源；newtype variant 同样必须用 adjacent tagging。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", rename_all = "snake_case")]
 pub enum ImageSource {
     Url(String),
     Base64(String),

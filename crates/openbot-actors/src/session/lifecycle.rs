@@ -1,0 +1,216 @@
+//! SessionActor 生命周期：队列启动、取消、终态、恢复补事件。
+//! 所有方法只在 actor handler 内调用；不 await 外部 IO。
+//! 写入统一经 WriterHandle，状态迁移统一经 core Turn。
+
+use openbot_core::{
+    CancelReason, EventPayload, SessionStatus, TraceId, TurnEvent, TurnId, TurnOutcome,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::actor::{SessionActor, WorkerPanicked, terminal_payload};
+use super::state::ActiveTurn;
+use super::worker::TurnWorker;
+use super::writer::EventDraft;
+
+impl SessionActor {
+    pub(crate) fn bootstrap(&mut self, interrupted: Vec<TurnId>) {
+        let trace = TraceId::generate();
+        if self.state.last_seq == 0 {
+            let drafts = vec![
+                EventDraft::new(
+                    EventPayload::SessionCreated {
+                        agent_id: self.agent.spec.id.clone(),
+                        agent_version: self.agent.spec.version,
+                        cwd: self.spec.cwd.clone(),
+                    },
+                    None,
+                    trace.clone(),
+                ),
+                EventDraft::new(
+                    EventPayload::AgentBound {
+                        agent_id: self.agent.spec.id.clone(),
+                        agent_version: self.agent.spec.version,
+                        content_hash: self.agent.spec.content_hash.clone(),
+                    },
+                    None,
+                    trace,
+                ),
+            ];
+            self.writer.append(drafts, Vec::new());
+        } else if !interrupted.is_empty() || self.state.status != SessionStatus::Archived {
+            let mut drafts = vec![EventDraft::new(
+                EventPayload::SessionRecovered {
+                    last_seq: self.state.last_seq,
+                    interrupted_turns: interrupted.clone(),
+                },
+                None,
+                trace.clone(),
+            )];
+            for turn_id in interrupted {
+                drafts.push(EventDraft::new(
+                    EventPayload::TurnInterrupted {
+                        usage: openbot_core::TurnUsage::default(),
+                    },
+                    Some(turn_id),
+                    trace.clone(),
+                ));
+            }
+            self.writer.append(drafts, Vec::new());
+        }
+    }
+
+    /// 从队列头启动下一个 turn；调用前必须没有 active。
+    pub(crate) fn start_next_turn(&mut self) {
+        if self.state.active.is_some() {
+            return;
+        }
+        if !matches!(
+            self.state.status,
+            SessionStatus::Active | SessionStatus::Idle
+        ) {
+            return;
+        }
+        let Some(queued) = self.state.queue.pop_front() else {
+            self.state.status = SessionStatus::Idle;
+            return;
+        };
+        self.state.status = SessionStatus::Active;
+        let mut turn = queued.turn;
+        let _ = turn.apply(TurnEvent::Start);
+        self.state.append_user_input(&queued.input);
+
+        let trace = turn.trace_id().clone();
+        let turn_id = turn.id().clone();
+        let epoch = turn.epoch();
+        self.writer.append(
+            vec![EventDraft::new(
+                EventPayload::TurnStarted {
+                    epoch,
+                    agent_version: self.agent.spec.version,
+                    model: self.agent.spec.model.model.clone(),
+                },
+                Some(turn_id.clone()),
+                trace,
+            )],
+            Vec::new(),
+        );
+
+        let cancel = CancellationToken::new();
+        self.state.active = Some(ActiveTurn {
+            turn: turn.clone(),
+            cancel: cancel.clone(),
+        });
+        let worker = TurnWorker::new(
+            self.id.clone(),
+            turn.clone(),
+            self.agent.clone(),
+            self.self_ref.clone(),
+            self.bus.clone(),
+            self.state.history.clone(),
+            self.spec.cwd.clone(),
+            cancel,
+            self.config.worker,
+        );
+        let handle = tokio::spawn(worker.run());
+        let panic_ref = self.self_ref.clone();
+        tokio::spawn(async move {
+            if let Err(error) = handle.await {
+                let _ = panic_ref
+                    .tell(WorkerPanicked {
+                        turn_id,
+                        epoch,
+                        message: error.to_string(),
+                    })
+                    .await;
+            }
+        });
+    }
+
+    /// 取消 active；`start_next` 为 false 时留给调用方安排下一 turn。
+    pub(crate) fn cancel_active(
+        &mut self,
+        reason: CancelReason,
+        start_next: bool,
+    ) -> Option<TurnId> {
+        let active = self.state.active.take()?;
+        let turn_id = active.turn.id().clone();
+        active.cancel.cancel();
+        let outcome = TurnOutcome::Cancelled {
+            reason,
+            usage: active.turn.usage().clone(),
+        };
+        let mut turn = active.turn;
+        let _ = turn.apply(TurnEvent::Finish {
+            outcome: outcome.clone(),
+        });
+        self.approvals.clear();
+        self.writer.append(
+            vec![EventDraft::new(
+                terminal_payload(&outcome, String::new()),
+                Some(turn_id.clone()),
+                turn.trace_id().clone(),
+            )],
+            Vec::new(),
+        );
+        self.state.status = SessionStatus::Idle;
+        if start_next {
+            self.start_next_turn();
+        }
+        Some(turn_id)
+    }
+
+    /// 取消尚未启动的 turn；已 Accepted 的 user input 保留在日志里。
+    pub(crate) fn cancel_queued(&mut self, turn_id: &TurnId) -> Option<TurnId> {
+        let position = self
+            .state
+            .queue
+            .iter()
+            .position(|queued| queued.turn.id() == turn_id)?;
+        let queued = self.state.queue.remove(position)?;
+        let mut turn = queued.turn;
+        let outcome = TurnOutcome::Cancelled {
+            reason: CancelReason::User,
+            usage: turn.usage().clone(),
+        };
+        let _ = turn.apply(TurnEvent::Finish {
+            outcome: outcome.clone(),
+        });
+        self.writer.append(
+            vec![EventDraft::new(
+                terminal_payload(&outcome, String::new()),
+                Some(turn_id.clone()),
+                turn.trace_id().clone(),
+            )],
+            Vec::new(),
+        );
+        Some(turn_id.clone())
+    }
+
+    /// 写入终态并启动下一 turn；worker 与 cancel 共用。
+    pub(crate) fn apply_terminal(&mut self, outcome: TurnOutcome, final_text: String) {
+        let Some(active) = self.state.active.take() else {
+            return;
+        };
+        let turn_id = active.turn.id().clone();
+        let trace = active.turn.trace_id().clone();
+        active.cancel.cancel();
+        let mut turn = active.turn;
+        if let Err(error) = turn.apply(TurnEvent::Finish {
+            outcome: outcome.clone(),
+        }) {
+            // 状态机与 worker 回报不一致属于宿主不变量故障；日志仍要留下唯一终态。
+            tracing::error!(%turn_id, %error, "invariant: worker terminal does not match turn state");
+        }
+        self.approvals.clear();
+        self.writer.append(
+            vec![EventDraft::new(
+                terminal_payload(&outcome, final_text),
+                Some(turn_id),
+                trace,
+            )],
+            Vec::new(),
+        );
+        self.state.status = SessionStatus::Idle;
+        self.start_next_turn();
+    }
+}

@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenBot</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --line: #2a2f3a;
+    --text: #e7e9ee;
+    --muted: #9aa3b2;
+    --accent: #6ea8fe;
+    --accent-2: #8b5cf6;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --danger: #f85149;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+  }
+  #app { display: flex; height: 100vh; overflow: hidden; }
+  aside {
+    width: 272px; flex: 0 0 272px; border-right: 1px solid var(--line);
+    background: var(--panel); display: flex; flex-direction: column;
+  }
+  aside header { padding: 16px 14px 10px; display: flex; align-items: center; justify-content: space-between; }
+  .brand { font-weight: 700; letter-spacing: .3px; }
+  .brand small { color: var(--muted); font-weight: 500; margin-left: 6px; }
+  .sessions { overflow: auto; padding: 6px; flex: 1; }
+  .session {
+    padding: 10px 12px; border-radius: 10px; cursor: pointer; margin-bottom: 4px;
+    border: 1px solid transparent; color: var(--text); text-align: left; width: 100%;
+    background: transparent; font: inherit;
+  }
+  .session:hover { background: var(--panel-2); }
+  .session.active { background: #202838; border-color: #31405d; }
+  .session .meta { color: var(--muted); font-size: 12px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  main header {
+    padding: 12px 18px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; background: var(--panel);
+  }
+  #title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status { color: var(--muted); font-size: 12px; margin-left: auto; }
+  #status.busy { color: var(--accent); }
+  #status.error { color: var(--danger); }
+  #messages { flex: 1; overflow: auto; padding: 20px 18px 28px; scroll-behavior: smooth; }
+  .empty { color: var(--muted); max-width: 520px; margin: 10vh auto; text-align: center; }
+  .empty h2 { color: var(--text); }
+  .msg { max-width: 860px; margin: 0 auto 14px; }
+  .msg.user { display: flex; justify-content: flex-end; }
+  .bubble {
+    padding: 10px 13px; border-radius: var(--radius); white-space: pre-wrap; word-break: break-word;
+    background: var(--panel-2); border: 1px solid var(--line);
+  }
+  .msg.user .bubble { background: #1c3355; border-color: #28466f; max-width: 80%; }
+  .msg.user .bubble.pending { opacity: .65; }
+  .msg.user .bubble.failed { border-color: var(--danger); color: #ffd7d5; }
+  .msg .tiny { color: var(--muted); font-size: 11px; margin-top: 4px; text-align: right; }
+  .turn { max-width: 860px; margin: 0 auto 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+  .turn .body { padding: 12px 14px; white-space: pre-wrap; word-break: break-word; }
+  .turn .tools { border-top: 1px solid var(--line); padding: 8px 14px; display: grid; gap: 8px; }
+  .tool { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font-size: 13px; }
+  .tool .head { display: flex; gap: 8px; align-items: center; color: var(--muted); }
+  .tool .name { color: var(--text); font-weight: 600; }
+  .tool pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); max-height: 220px; overflow: auto; }
+  .tool.error { border-color: #5b2626; }
+  .approval { border: 1px solid #614f1f; background: #241f12; border-radius: 9px; padding: 10px; }
+  .approval .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .approval .summary { color: #e9d8a6; font-size: 13px; margin-top: 5px; white-space: pre-wrap; }
+  .approval .actions { display: flex; gap: 8px; margin-top: 9px; }
+  .approval.resolved { opacity: .72; border-color: var(--line); background: var(--panel-2); }
+  .reasoning { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .reasoning pre { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; }
+  footer {
+    border-top: 1px solid var(--line); background: var(--panel); padding: 12px 18px 16px;
+  }
+  .composer { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  textarea {
+    flex: 1; resize: none; min-height: 44px; max-height: 180px; padding: 11px 12px;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2);
+    color: var(--text); font: inherit; outline: none;
+  }
+  textarea:focus { border-color: #3c5a87; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--panel-2); color: var(--text); padding: 8px 12px;
+  }
+  button:hover { border-color: #3c4658; }
+  button.primary { background: #244a7d; border-color: #2f5f9d; }
+  button.danger { color: #ffb4b0; border-color: #5b2626; background: #2a1717; }
+  button.ok { color: #b7f5c0; border-color: #245b30; background: #14261a; }
+  button:disabled { opacity: .55; cursor: default; }
+  .hint { color: var(--muted); font-size: 12px; max-width: 900px; margin: 6px auto 0; }
+  .note { max-width: 860px; margin: 0 auto 12px; color: var(--muted); font-size: 12px; text-align: center; }
+  .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+  .pill.low { color: #7ee2a8; border-color: #245b30; }
+  .pill.medium { color: #e9d8a6; border-color: #614f1f; }
+  .pill.high { color: #ffb4b0; border-color: #5b2626; }
+  @media (max-width: 760px) {
+    aside { display: none; }
+    #messages, footer { padding-left: 12px; padding-right: 12px; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <header>
+      <div class="brand">OpenBot <small>SDK</small></div>
+      <button id="new-session" class="primary" title="创建新会话">＋</button>
+    </header>
+    <div class="sessions" id="sessions"></div>
+  </aside>
+  <main>
+    <header>
+      <div id="title">未选择会话</div>
+      <div id="status">空闲</div>
+    </header>
+    <div id="messages">
+      <div class="empty" id="empty">
+        <h2>开始一个会话</h2>
+        <p>选择左侧会话，或点击 ＋ 创建。消息会先显示“发送中”，落盘后才显示“已发送”。</p>
+      </div>
+    </div>
+    <footer>
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button id="cancel" class="danger" disabled>取消</button>
+        <button id="send" class="primary" disabled>发送</button>
+      </div>
+      <div class="hint" id="hint">工具执行、审批与取消都通过 SSE 实时反馈。</div>
+    </footer>
+  </main>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    sessionId: null,
+    sessionInfo: null,
+    es: null,
+    turns: new Map(),      // turn_id -> { root, body, tools, reasoning, status }
+    pending: new Map(),    // client_msg_id -> bubble
+    approvals: new Map(),  // approval_id -> element
+    activeTurn: null,
+  };
+
+  const status = (text, kind) => {
+    $('status').textContent = text;
+    $('status').className = kind || '';
+  };
+  const setHint = (text) => { $('hint').textContent = text; };
+  const scroll = () => { const el = $('messages'); el.scrollTop = el.scrollHeight; };
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const short = (value, n = 6000) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    return text.length > n ? text.slice(0, n) + '\n…(已截断)' : text;
+  };
+  const errorText = (payload) => {
+    if (!payload) return '请求失败';
+    const err = payload.error || {};
+    return [err.message || '请求失败', err.next ? `下一步：${err.next}` : ''].filter(Boolean).join('；');
+  };
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      headers: { 'content-type': 'application/json' },
+      ...options,
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(errorText(data) || `HTTP ${response.status}`);
+    return data;
+  }
+
+  async function loadSessions() {
+    try {
+      const sessions = await api('/api/sessions');
+      renderSessions(sessions);
+    } catch (error) {
+      status(`会话列表失败：${error.message}`, 'error');
+    }
+  }
+
+  function renderSessions(sessions) {
+    const box = $('sessions');
+    box.textContent = '';
+    if (!sessions.length) {
+      box.append(el('div', 'session', '还没有会话'));
+      return;
+    }
+    for (const session of sessions) {
+      const button = el('button', 'session');
+      button.append(el('div', null, `会话 ${session.session_id.slice(-8)}`));
+      button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}`));
+      if (session.session_id === state.sessionId) button.classList.add('active');
+      button.onclick = () => selectSession(session.session_id);
+      box.append(button);
+    }
+  }
+
+  async function createSession() {
+    try {
+      const created = await api('/api/sessions', { method: 'POST', body: '{}' });
+      await loadSessions();
+      await selectSession(created.session_id);
+    } catch (error) {
+      status(`创建失败：${error.message}`, 'error');
+    }
+  }
+
+  async function selectSession(sessionId) {
+    if (state.es) state.es.close();
+    state.es = null;
+    state.sessionId = sessionId;
+    state.turns.clear();
+    state.pending.clear();
+    state.approvals.clear();
+    state.activeTurn = null;
+    $('messages').textContent = '';
+    $('send').disabled = false;
+    $('cancel').disabled = true;
+    try {
+      state.sessionInfo = await api(`/api/sessions/${encodeURIComponent(sessionId)}`);
+      $('title').textContent = `会话 ${sessionId.slice(-8)} · ${state.sessionInfo.agent.id}/v${state.sessionInfo.agent.version}`;
+      status(state.sessionInfo.status === 'archived' ? '已归档（只读）' : '空闲');
+      if (state.sessionInfo.status === 'archived') {
+        $('send').disabled = true;
+      }
+    } catch (error) {
+      status(`加载失败：${error.message}`, 'error');
+      return;
+    }
+    await loadSessions();
+    connectEvents(0);
+  }
+
+  function connectEvents(fromSeq) {
+    if (!state.sessionId) return;
+    if (state.es) state.es.close();
+    const es = new EventSource(`/api/sessions/${encodeURIComponent(state.sessionId)}/events?from_seq=${fromSeq}`);
+    state.es = es;
+    es.addEventListener('durable', (event) => {
+      try {
+        handleDurable(JSON.parse(event.data));
+      } catch (error) {
+        setHint(`事件解析失败：${error.message}`);
+      }
+    });
+    es.addEventListener('ephemeral', (event) => {
+      try {
+        handleEphemeral(JSON.parse(event.data));
+      } catch (error) {
+        setHint(`实时事件解析失败：${error.message}`);
+      }
+    });
+    es.addEventListener('lagged', (event) => {
+      let last = 0;
+      try { last = JSON.parse(event.data).last_event_id || 0; } catch (_) {}
+      status('连接落后，正在从断点重连…', 'error');
+      setHint(`已收到事件到 seq ${last}；浏览器会自动带 Last-Event-ID 重连。`);
+      es.close();
+      setTimeout(() => connectEvents(last), 120);
+    });
+    es.onerror = () => {
+      status('连接中断，正在自动重连…', 'error');
+    };
+  }
+
+  function turn(turnId) {
+    let item = state.turns.get(turnId);
+    if (item) return item;
+    const root = el('div', 'turn');
+    root.dataset.turnId = turnId;
+    const body = el('div', 'body', '');
+    const reasoning = el('details', 'reasoning');
+    reasoning.append(el('summary', null, '推理过程'));
+    const reasoningBody = el('pre', null, '');
+    reasoning.append(reasoningBody);
+    const tools = el('div', 'tools');
+    root.append(body, reasoning, tools);
+    $('messages').append(root);
+    item = { root, body, reasoning, reasoningBody, tools, status: null };
+    state.turns.set(turnId, item);
+    return item;
+  }
+
+  function appendUser(text, clientMsgId, pending = false) {
+    const wrap = el('div', 'msg user');
+    const bubble = el('div', 'bubble', text);
+    if (pending) bubble.classList.add('pending');
+    wrap.append(bubble);
+    const tiny = el('div', 'tiny', pending ? '发送中…' : '已发送');
+    wrap.append(tiny);
+    $('messages').append(wrap);
+    if (clientMsgId) state.pending.set(clientMsgId, { bubble, tiny });
+    scroll();
+    return bubble;
+  }
+
+  function handleDurable(envelope) {
+    const p = envelope.payload || {};
+    const data = p.data || {};
+    const turnId = envelope.turn_id;
+    switch (p.event) {
+      case 'session_created':
+        note(`会话已创建：${data.agent_id}/v${data.agent_version}`);
+        break;
+      case 'agent_bound':
+        note(`Agent 已绑定，内容哈希 ${String(data.content_hash || '').slice(0, 12)}…`);
+        break;
+      case 'session_recovered':
+        note(`会话已恢复：${data.interrupted_turns?.length || 0} 个未完成 turn 已标记中断`);
+        break;
+      case 'user_input': {
+        const pending = state.pending.get(data.client_msg_id);
+        if (pending) {
+          pending.bubble.classList.remove('pending');
+          pending.tiny.textContent = '已发送';
+          state.pending.delete(data.client_msg_id);
+        } else {
+          const text = (data.parts || []).map(partText).filter(Boolean).join('\n');
+          if (text) appendUser(text, null);
+        }
+        break;
+      }
+      case 'turn_queued':
+        status(`已入队（seq ${envelope.seq}）`, 'busy');
+        break;
+      case 'turn_started':
+        state.activeTurn = turnId;
+        status('模型准备中…', 'busy');
+        $('cancel').disabled = false;
+        turn(turnId);
+        break;
+      case 'context_assembled':
+        status(`上下文已组装（~${data.token_count} tokens）`, 'busy');
+        break;
+      case 'model_requested':
+        status(`第 ${data.step} 步：等待模型响应…`, 'busy');
+        break;
+      case 'assistant_step':
+        renderAssistantStep(turnId, data.response);
+        break;
+      case 'tool_call_requested':
+        addTool(turnId, data);
+        break;
+      case 'approval_requested':
+        addApproval(data);
+        status(`等待审批：${data.tool_name}`, 'busy');
+        break;
+      case 'approval_resolved':
+        resolveApprovalCard(data);
+        break;
+      case 'tool_result':
+        addToolResult(turnId, data);
+        status(`工具 ${data.name} 完成`, 'busy');
+        break;
+      case 'tool_panicked':
+        addToolResult(turnId, { name: 'tool', parts: [{ type: 'text', content: data.message }], is_error: true });
+        break;
+      case 'turn_completed':
+        finishTurn(turnId, '完成', data.final_text, 'ok');
+        break;
+      case 'turn_incomplete':
+        finishTurn(turnId, `未完成：${data.reason}`, data.final_text, 'error');
+        break;
+      case 'turn_cancelled':
+        finishTurn(turnId, '已取消', null, 'error');
+        break;
+      case 'turn_interrupted':
+        finishTurn(turnId, '中断（进程重启）；可重发消息', null, 'error');
+        break;
+      case 'turn_failed':
+        finishTurn(turnId, `失败：${data.error?.message || '未知错误'}`, null, 'error');
+        break;
+      case 'session_archived':
+        status('会话已归档（只读）');
+        $('send').disabled = true;
+        $('cancel').disabled = true;
+        break;
+      default:
+        break;
+    }
+  }
+
+  function handleEphemeral(event) {
+    if (!event || !event.type) return;
+    if (event.type === 'text_delta') {
+      const item = turn(event.turn_id);
+      item.body.textContent += event.text || '';
+      scroll();
+    } else if (event.type === 'reasoning_delta') {
+      const item = turn(event.turn_id);
+      item.reasoning.open = false;
+      item.reasoningBody.textContent += event.text || '';
+    } else if (event.type === 'status') {
+      status(event.message || event.state, event.can_cancel ? 'busy' : '');
+      if (event.turn_id) turn(event.turn_id);
+      $('cancel').disabled = !event.can_cancel;
+    } else if (event.type === 'tool_progress') {
+      status(event.message || '工具执行中…', 'busy');
+    } else if (event.type === 'model_retrying') {
+      status(`模型重试中（第 ${event.attempt} 次，${event.delay_ms}ms）：${event.reason}`, 'busy');
+    }
+  }
+
+  function renderAssistantStep(turnId, response) {
+    if (!turnId || !response) return;
+    const item = turn(turnId);
+    const text = (response.items || [])
+      .filter((item) => item.type === 'assistant')
+      .map((item) => item.content || '')
+      .join('');
+    if (text) item.body.textContent = text;
+    state.activeTurn = turnId;
+    status('工具/推理继续中…', 'busy');
+    scroll();
+  }
+
+  function addTool(turnId, data) {
+    const item = turn(turnId);
+    const box = el('div', 'tool');
+    const head = el('div', 'head');
+    head.append(el('span', 'name', data.name));
+    if (data.risk) head.append(el('span', `pill ${data.risk}`, data.risk));
+    if (data.requires_approval) head.append(el('span', 'pill medium', '需审批'));
+    box.append(head);
+    box.append(el('pre', null, short(data.arguments || '')));
+    item.tools.append(box);
+    scroll();
+  }
+
+  function addToolResult(turnId, data) {
+    const item = turn(turnId);
+    const box = el('div', `tool${data.is_error ? ' error' : ''}`);
+    const head = el('div', 'head');
+    head.append(el('span', 'name', data.name));
+    head.append(el('span', 'pill', data.is_error ? '错误' : '完成'));
+    if (data.truncated) head.append(el('span', 'pill medium', '已截断'));
+    if (data.duration_ms !== undefined) head.append(el('span', null, `${data.duration_ms}ms`));
+    box.append(head);
+    const text = (data.parts || []).map(partText).filter(Boolean).join('\n');
+    box.append(el('pre', null, short(text)));
+    item.tools.append(box);
+    scroll();
+  }
+
+  function addApproval(data) {
+    const item = turn(data.turn_id || state.activeTurn);
+    const box = el('div', 'approval');
+    const row = el('div', 'row');
+    row.append(el('strong', null, `需要审批：${data.tool_name}`));
+    row.append(el('span', `pill ${data.risk}`, data.risk));
+    box.append(row);
+    box.append(el('div', 'summary', data.summary || ''));
+    const deadline = new Date(data.deadline_ms || Date.now()).toLocaleTimeString();
+    box.append(el('div', 'tiny', `超时 ${deadline}，默认拒绝`));
+    const actions = el('div', 'actions');
+    const allow = el('button', 'ok', '允许');
+    const deny = el('button', 'danger', '拒绝');
+    allow.onclick = () => decide(data.approval_id, 'approve', box, actions);
+    deny.onclick = () => decide(data.approval_id, 'deny', box, actions);
+    actions.append(allow, deny);
+    box.append(actions);
+    item.tools.append(box);
+    state.approvals.set(data.approval_id, { box, actions });
+    scroll();
+  }
+
+  async function decide(approvalId, decision, box, actions) {
+    actions.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/approvals/${encodeURIComponent(approvalId)}`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason: decision === 'deny' ? '用户拒绝' : null }),
+      });
+      if (!ack.resolved) {
+        box.classList.add('resolved');
+        box.dataset.resolved = '1';
+        box.append(el('div', 'tiny', '已处理过（迟到决定被忽略）'));
+      } else if (box.dataset.resolved !== '1') {
+        // 最终文案以 ApprovalResolved durable 事件为准；这里只提示已提交。
+        box.append(el('div', 'tiny', '已提交，等待会话确认…'));
+      }
+    } catch (error) {
+      box.append(el('div', 'tiny', `提交失败：${error.message}`));
+      actions.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  function resolveApprovalCard(data) {
+    const entry = state.approvals.get(data.approval_id);
+    if (!entry) return;
+    entry.box.classList.add('resolved');
+    entry.box.dataset.resolved = '1';
+    entry.actions.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    entry.box.append(el('div', 'tiny', data.decision === 'approve' ? '已允许' : '已拒绝'));
+    state.approvals.delete(data.approval_id);
+  }
+
+  function finishTurn(turnId, text, finalText, kind) {
+    if (turnId) {
+      const item = turn(turnId);
+      if (finalText) item.body.textContent = finalText;
+    }
+    status(text, kind === 'ok' ? '' : 'error');
+    $('cancel').disabled = true;
+    state.activeTurn = null;
+    scroll();
+  }
+
+  function note(text) {
+    $('messages').append(el('div', 'note', text));
+    scroll();
+  }
+
+  function partText(part) {
+    if (!part) return '';
+    if (part.type === 'text') return part.content || '';
+    if (part.type === 'image') return '[图片]';
+    return '';
+  }
+
+  async function send() {
+    const input = $('input');
+    const text = input.value.trim();
+    if (!text || !state.sessionId) return;
+    const clientMsgId = (crypto.randomUUID && crypto.randomUUID()) || `cmsg_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    input.value = '';
+    input.style.height = '';
+    const bubble = appendUser(text, clientMsgId, true);
+    $('send').disabled = true;
+    try {
+      const accepted = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ text, client_msg_id: clientMsgId }),
+      });
+      setHint(`已入队 turn ${accepted.turn_id.slice(-8)}，位置 ${accepted.queue_position}`);
+      status(`已入队（位置 ${accepted.queue_position}），等待落盘…`, 'busy');
+    } catch (error) {
+      bubble.classList.remove('pending');
+      bubble.classList.add('failed');
+      const pending = state.pending.get(clientMsgId);
+      if (pending) pending.tiny.textContent = `发送失败：${error.message}`;
+      status('发送失败', 'error');
+    } finally {
+      $('send').disabled = !state.sessionId;
+    }
+  }
+
+  async function cancel() {
+    if (!state.sessionId) return;
+    $('cancel').disabled = true;
+    status('正在取消…', 'busy');
+    try {
+      const ack = await api(`/api/sessions/${encodeURIComponent(state.sessionId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'user' }),
+      });
+      if (!ack.cancelled_turn) {
+        status('没有可取消的活动 turn', '');
+      }
+    } catch (error) {
+      status(`取消失败：${error.message}`, 'error');
+    }
+  }
+
+  $('new-session').onclick = createSession;
+  $('send').onclick = send;
+  $('cancel').onclick = cancel;
+  $('input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      send();
+    }
+  });
+  $('input').addEventListener('input', (event) => {
+    const el = event.target;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  });
+
+  loadSessions();
+})();
+</script>
+</body>
+</html>

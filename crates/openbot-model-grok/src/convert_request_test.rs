@@ -78,10 +78,10 @@ fn user_image_maps_to_provider_image_part() {
         items: vec![ModelItem::User {
             parts: vec![
                 ContentPart::Text("describe".to_string()),
-                ContentPart::Image {
+                ContentPart::Image(openbot_model::ImageContent {
                     media_type: "image/png".to_string(),
                     source: ImageSource::Base64("Zm9v".to_string()),
-                },
+                }),
             ],
         }],
         ..ModelRequest::default()
@@ -114,10 +114,10 @@ fn tool_result_keeps_text_and_image() {
             tool_call_id: "call_1".to_string(),
             parts: vec![
                 ContentPart::Text("sunny".to_string()),
-                ContentPart::Image {
+                ContentPart::Image(openbot_model::ImageContent {
                     media_type: "image/png".to_string(),
                     source: ImageSource::Url("https://example.com/a.png".to_string()),
-                },
+                }),
             ],
             is_error: false,
         }],

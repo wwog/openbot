@@ -24,14 +24,14 @@ fn item_constructors_keep_order_and_content() {
 fn content_parts_support_text_and_images() {
     let parts = [
         ContentPart::Text("hello".to_string()),
-        ContentPart::Image {
+        ContentPart::Image(ImageContent {
             media_type: "image/png".to_string(),
             source: ImageSource::Url("https://example.com/a.png".to_string()),
-        },
-        ContentPart::Image {
+        }),
+        ContentPart::Image(ImageContent {
             media_type: "image/jpeg".to_string(),
             source: ImageSource::Base64("Zm9v".to_string()),
-        },
+        }),
     ];
     assert_eq!(parts.len(), 3);
 }
@@ -59,4 +59,28 @@ fn reasoning_item_round_trips_through_serde() {
     let json = serde_json::to_value(&item).unwrap();
     let back: ModelItem = serde_json::from_value(json).unwrap();
     assert_eq!(item, back);
+}
+
+#[test]
+fn content_parts_serialize_and_roundtrip_as_typed_json() {
+    let parts = vec![
+        ContentPart::Text("hello".to_owned()),
+        ContentPart::Image(ImageContent {
+            media_type: "image/png".to_owned(),
+            source: ImageSource::Url("https://example.com/a.png".to_owned()),
+        }),
+        ContentPart::Image(ImageContent {
+            media_type: "image/jpeg".to_owned(),
+            source: ImageSource::Base64("Zm9v".to_owned()),
+        }),
+    ];
+    let json = serde_json::to_value(&parts).expect("serialize parts");
+    assert_eq!(json[0]["type"], "text");
+    assert_eq!(json[0]["content"], "hello");
+    assert_eq!(json[1]["type"], "image");
+    assert_eq!(json[1]["content"]["media_type"], "image/png");
+    assert_eq!(json[1]["content"]["source"]["type"], "url");
+    assert_eq!(json[2]["content"]["source"]["type"], "base64");
+    let back: Vec<ContentPart> = serde_json::from_value(json).expect("deserialize parts");
+    assert_eq!(back, parts);
 }

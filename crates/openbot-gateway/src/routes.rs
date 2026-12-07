@@ -1,0 +1,401 @@
+//! HTTP 路由：session 创建/查询、消息、取消、审批、SSE、最小 UI。
+//! 只做参数校验和错误映射；命令转发给 Supervisor/SessionActor。
+
+use std::path::PathBuf;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use openbot_actors::session::{
+    CancelRequest, EnqueueMode, EnqueueRejected, EnqueueTurn, QueryRequest, ResolveRequest,
+    SessionCommandError,
+};
+use openbot_actors::supervisor::{
+    EnsureSession, GetSession, GetSessionHandle, ListSessions, SessionInfo, SupervisorError,
+};
+use openbot_core::{
+    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, SessionId, SessionSpec,
+    TraceId, TurnId,
+};
+use openbot_model::ContentPart;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+use crate::sse;
+use crate::state::GatewayState;
+use crate::ui::UI_HTML;
+
+/// 组装网关 Router。
+pub fn router(state: GatewayState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/healthz", get(health))
+        .route("/readyz", get(ready))
+        .route("/api/sessions", get(list_sessions).post(create_session))
+        .route("/api/sessions/{session_id}", get(get_session))
+        .route("/api/sessions/{session_id}/messages", post(send_message))
+        .route("/api/sessions/{session_id}/cancel", post(cancel))
+        .route(
+            "/api/sessions/{session_id}/approvals/{approval_id}",
+            post(resolve_approval),
+        )
+        .route("/api/sessions/{session_id}/events", get(events))
+        .with_state(state)
+}
+
+/// 会话创建参数；只允许选择已注册的 Agent 版本。
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreateSessionRequest {
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub agent_version: Option<u32>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub client_key: Option<String>,
+}
+
+/// 发消息请求。
+#[derive(Clone, Debug, Deserialize)]
+pub struct SendMessageRequest {
+    pub text: String,
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
+    #[serde(default)]
+    pub mode: EnqueueMode,
+}
+
+/// 取消请求体。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CancelBody {
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<CancelReason>,
+}
+
+/// 审批请求体。
+#[derive(Clone, Debug, Deserialize)]
+pub struct ApprovalBody {
+    pub decision: ApprovalDecision,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// SSE 查询参数。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EventsQuery {
+    #[serde(default)]
+    pub from_seq: Option<u64>,
+}
+
+/// 创建 session 的结果；gateway 只透传摘要。
+#[derive(Clone, Debug, Serialize)]
+pub struct CreateSessionResponse {
+    #[serde(flatten)]
+    pub session: SessionInfo,
+}
+
+async fn index() -> Html<&'static str> {
+    Html(UI_HTML)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn ready(State(state): State<GatewayState>) -> Result<&'static str, ApiError> {
+    if state.supervisor.is_alive() {
+        Ok("ready")
+    } else {
+        Err(ApiError::unavailable("supervisor 未运行"))
+    }
+}
+
+async fn create_session(
+    State(state): State<GatewayState>,
+    Json(request): Json<CreateSessionRequest>,
+) -> Result<Json<CreateSessionResponse>, ApiError> {
+    let agent_id = request
+        .agent_id
+        .filter(|id| !id.trim().is_empty())
+        .map(AgentId::from_string)
+        .unwrap_or_else(|| state.default_agent.id.clone());
+    let agent = AgentRef::new(
+        agent_id,
+        request.agent_version.unwrap_or(state.default_agent.version),
+    );
+    let cwd = request.cwd.unwrap_or_else(|| state.default_cwd.clone());
+    let cwd = tokio::fs::canonicalize(&cwd)
+        .await
+        .map_err(|_| ApiError::bad_request("工作目录不存在或不可访问", "传入一个已存在的目录"))?;
+    if !tokio::fs::metadata(&cwd)
+        .await
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(ApiError::bad_request(
+            "工作目录不是文件夹",
+            "传入一个已存在的目录",
+        ));
+    }
+    let mut spec = SessionSpec::new(agent, cwd);
+    if let Some(key) = request.client_key.filter(|key| !key.trim().is_empty()) {
+        spec = spec.with_client_key(key);
+    }
+    let reply = state
+        .supervisor
+        .ask(EnsureSession { spec })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    let session = reply.result.map_err(map_supervisor)?;
+    Ok(Json(CreateSessionResponse { session }))
+}
+
+async fn list_sessions(
+    State(state): State<GatewayState>,
+) -> Result<Json<Vec<SessionInfo>>, ApiError> {
+    let sessions = state
+        .supervisor
+        .ask(ListSessions)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    Ok(Json(sessions))
+}
+
+async fn get_session(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+) -> Result<Json<SessionInfo>, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    let info = state
+        .supervisor
+        .ask(GetSession {
+            session_id: session_id.clone(),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
+        .ok_or_else(|| ApiError::not_found(format!("会话 {session_id} 不存在")))?;
+    Ok(Json(info))
+}
+
+async fn send_message(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+    Json(request): Json<SendMessageRequest>,
+) -> Result<(StatusCode, Json<openbot_actors::session::Accepted>), ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::bad_request("消息不能为空", "输入内容后重试"));
+    }
+    if request.text.chars().count() > state.max_message_chars {
+        return Err(ApiError::bad_request(
+            format!("消息过长（上限 {} 字符）", state.max_message_chars),
+            "缩短消息或拆成多条发送",
+        ));
+    }
+    let actor = session_handle(&state, &session_id).await?;
+    let client_msg_id = request
+        .client_msg_id
+        .filter(|id| !id.trim().is_empty())
+        .map(ClientMsgId::from_string)
+        .unwrap_or_else(ClientMsgId::generate);
+    let mut turn = EnqueueTurn {
+        input: vec![ContentPart::Text(text.to_owned())],
+        client_msg_id,
+        trace_id: TraceId::generate(),
+        mode: request.mode,
+    };
+    if turn.mode == EnqueueMode::Interrupt {
+        turn.mode = EnqueueMode::Interrupt;
+    }
+    let reply = actor
+        .ask(turn)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
+    let accepted = reply.result.map_err(map_enqueue)?;
+    Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+async fn cancel(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<CancelBody>,
+) -> Result<Json<openbot_actors::session::CancelAck>, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    let actor = session_handle(&state, &session_id).await?;
+    let turn_id = body
+        .turn_id
+        .filter(|id| !id.trim().is_empty())
+        .map(TurnId::from_string);
+    let reply = actor
+        .ask(CancelRequest {
+            turn_id,
+            reason: body.reason.or(Some(CancelReason::User)),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
+    Ok(Json(reply))
+}
+
+async fn resolve_approval(
+    State(state): State<GatewayState>,
+    Path((session_id, approval_id)): Path<(String, String)>,
+    Json(body): Json<ApprovalBody>,
+) -> Result<Json<openbot_actors::session::ResolveAck>, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    if approval_id.trim().is_empty() {
+        return Err(ApiError::bad_request("审批 id 不能为空", "刷新会话后重试"));
+    }
+    let actor = session_handle(&state, &session_id).await?;
+    let reply = actor
+        .ask(ResolveRequest {
+            approval_id: openbot_core::ApprovalId::from_string(approval_id),
+            decision: body.decision,
+            reason: body.reason,
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
+    let ack = reply.result.map_err(map_session_error)?;
+    Ok(Json(ack))
+}
+
+async fn events(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+    Query(query): Query<EventsQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    let _ = state
+        .supervisor
+        .ask(GetSession {
+            session_id: session_id.clone(),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
+        .ok_or_else(|| ApiError::not_found(format!("会话 {session_id} 不存在")))?;
+    let from_header = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let from_seq = from_header.or(query.from_seq).unwrap_or(0);
+    let stream =
+        sse::session_stream(state.log.clone(), state.bus.clone(), session_id, from_seq).await?;
+    Ok(Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(std::time::Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response())
+}
+
+async fn session_handle(
+    state: &GatewayState,
+    session_id: &SessionId,
+) -> Result<kameo::actor::ActorRef<openbot_actors::session::SessionActor>, ApiError> {
+    state
+        .supervisor
+        .ask(GetSessionHandle {
+            session_id: session_id.clone(),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
+        .ok_or_else(|| ApiError::not_found(format!("会话 {session_id} 不存在或已归档")))
+}
+
+fn parse_session_id(raw: &str) -> Result<SessionId, ApiError> {
+    if raw.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "session id 不能为空",
+            "从会话列表重新选择",
+        ));
+    }
+    Ok(SessionId::from_string(raw))
+}
+
+fn map_enqueue(error: EnqueueRejected) -> ApiError {
+    match error {
+        EnqueueRejected::QueueFull { limit } => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "queue_full",
+            format!("会话队列已满（上限 {limit}）"),
+            true,
+            "等待当前 turn 完成，或取消后再发送",
+        ),
+        EnqueueRejected::NotAccepting { status } => ApiError::conflict(
+            "session_not_accepting",
+            format!("会话当前状态不接收输入: {status:?}"),
+            "新建会话或刷新会话状态后重试",
+        ),
+        EnqueueRejected::EmptyInput => ApiError::bad_request("消息不能为空", "输入内容后重试"),
+        EnqueueRejected::WriterClosed => ApiError::unavailable("会话存储已停止，无法写入新消息"),
+    }
+}
+
+fn map_session_error(error: SessionCommandError) -> ApiError {
+    match error {
+        SessionCommandError::NotActive => ApiError::conflict(
+            "session_not_active",
+            "会话没有活动 turn",
+            "刷新会话状态后重试",
+        ),
+        SessionCommandError::UnknownTurn => ApiError::conflict(
+            "unknown_turn",
+            "审批对应的 turn 已结束",
+            "刷新会话，忽略已过期的审批",
+        ),
+        SessionCommandError::Internal(message) => ApiError::internal(message),
+    }
+}
+
+fn map_supervisor(error: SupervisorError) -> ApiError {
+    match error {
+        SupervisorError::Agent(openbot_actors::agent::AgentError::NotFound(reference)) => {
+            ApiError::not_found(format!("Agent {reference} 未注册"))
+        }
+        SupervisorError::Agent(openbot_actors::agent::AgentError::InvalidSpec(message)) => {
+            ApiError::bad_request(format!("Agent 定义无效: {message}"), "修正后重新注册")
+        }
+        SupervisorError::Agent(openbot_actors::agent::AgentError::VersionConflict(reference)) => {
+            ApiError::conflict(
+                "agent_version_conflict",
+                format!("Agent {reference} 已存在且内容不同"),
+                "提升版本号后重新注册",
+            )
+        }
+        SupervisorError::Agent(openbot_actors::agent::AgentError::ProviderUnavailable(
+            provider,
+        )) => ApiError::unavailable(format!("模型 provider {provider} 未配置")),
+        SupervisorError::Draining => ApiError::unavailable("服务正在排空，暂不接受新会话"),
+        SupervisorError::SessionNotFound(session) => {
+            ApiError::not_found(format!("会话 {session} 不存在"))
+        }
+        SupervisorError::Record(message) | SupervisorError::Log(message) => {
+            ApiError::internal(message)
+        }
+        SupervisorError::Internal(message) => ApiError::internal(message),
+    }
+}
+
+/// 查询 session 状态（UI 刷新用）。
+pub async fn session_snapshot(
+    state: &GatewayState,
+    session_id: &SessionId,
+) -> Result<openbot_actors::session::SessionSnapshot, ApiError> {
+    session_handle(state, session_id)
+        .await?
+        .ask(QueryRequest)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))
+}
+
+#[cfg(test)]
+#[path = "routes_test.rs"]
+mod tests;

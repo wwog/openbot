@@ -207,8 +207,8 @@ fn map_part(part: ModelContentPart) -> GrokContentPart {
         ModelContentPart::Text(text) => GrokContentPart::Text {
             text: Arc::from(text),
         },
-        ModelContentPart::Image { media_type, source } => GrokContentPart::Image {
-            url: Arc::from(image_url(&media_type, source)),
+        ModelContentPart::Image(image) => GrokContentPart::Image {
+            url: Arc::from(image_url(&image.media_type, image.source)),
         },
     }
 }
@@ -219,7 +219,7 @@ fn split_tool_result_parts(parts: Vec<ModelContentPart>) -> (String, Vec<GrokCon
     for part in parts {
         match part {
             ModelContentPart::Text(value) => text.push(value),
-            image @ ModelContentPart::Image { .. } => images.push(map_part(image)),
+            image @ ModelContentPart::Image(_) => images.push(map_part(image)),
         }
     }
     (text.join("\n"), images)

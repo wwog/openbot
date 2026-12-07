@@ -1,0 +1,142 @@
+//! 服务器配置：只从环境变量读取，密钥只保存 env 变量名。
+//! 负责校验 bind/路径/模型参数；不读取密钥值，也不构造 provider。
+//! 配置错误必须 fail fast，不能带着半套配置启动。
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use openbot_core::ApprovalPolicy;
+use openbot_model::ModelProtocol;
+
+/// 启动配置。
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub bind: SocketAddr,
+    pub data_dir: PathBuf,
+    pub workspace: PathBuf,
+    pub agent_id: String,
+    pub agent_version: u32,
+    pub model_provider: String,
+    pub model: String,
+    pub protocol: ModelProtocol,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub system_prompt: String,
+    pub allowed_tools: Vec<String>,
+    pub approval: ApprovalPolicy,
+    pub max_steps: u32,
+    pub max_tool_calls: u32,
+    pub max_output_tokens: u32,
+    pub turn_timeout_ms: u64,
+    pub approval_timeout_ms: u64,
+}
+
+/// 配置错误；不包含密钥。
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0} is invalid: {1}")]
+    Invalid(&'static str, String),
+    #[error("workspace {0} is not a directory")]
+    Workspace(String),
+}
+
+impl ServerConfig {
+    /// 从环境变量读取；`dotenvy` 由 main 先加载。
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let bind_raw = env_or("OPENBOT_BIND", "127.0.0.1:8787");
+        let bind = bind_raw
+            .parse::<SocketAddr>()
+            .map_err(|_| ConfigError::Invalid("OPENBOT_BIND", bind_raw))?;
+        let workspace = PathBuf::from(env_or("OPENBOT_WORKSPACE", "."));
+        let workspace = std::fs::canonicalize(&workspace)
+            .map_err(|_| ConfigError::Workspace(workspace.display().to_string()))?;
+        if !workspace.is_dir() {
+            return Err(ConfigError::Workspace(workspace.display().to_string()));
+        }
+        let data_dir = PathBuf::from(env_or("OPENBOT_DATA_DIR", "./data"));
+        let protocol_raw = env_or("OPENBOT_MODEL_PROTOCOL", "chat_completions");
+        let protocol = parse_protocol(&protocol_raw)
+            .ok_or(ConfigError::Invalid("OPENBOT_MODEL_PROTOCOL", protocol_raw))?;
+        let default_base = match protocol {
+            ModelProtocol::Messages => "https://api.deepseek.com/anthropic",
+            ModelProtocol::ChatCompletions | ModelProtocol::Responses => "https://api.deepseek.com",
+        };
+        let approval_raw = env_or("OPENBOT_APPROVAL", "on_risk");
+        let approval = parse_approval(&approval_raw)
+            .ok_or(ConfigError::Invalid("OPENBOT_APPROVAL", approval_raw))?;
+        let allowed_tools = env_or("OPENBOT_TOOLS", "shell,apply_patch")
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+
+        Ok(Self {
+            bind,
+            data_dir,
+            workspace,
+            agent_id: env_or("OPENBOT_AGENT_ID", "coder"),
+            agent_version: env_u32("OPENBOT_AGENT_VERSION", 1)?,
+            model_provider: env_or("OPENBOT_MODEL_PROVIDER", "deepseek"),
+            model: env_or("OPENBOT_MODEL", "deepseek-chat"),
+            protocol,
+            base_url: env_or("OPENBOT_API_BASE", default_base),
+            api_key_env: env_or("OPENBOT_API_KEY_ENV", "DEEPSEEK_API_KEY"),
+            system_prompt: env_or(
+                "OPENBOT_SYSTEM_PROMPT",
+                "你是 OpenBot 编码 Agent。用中文简洁回答。需要查看或修改工作区时使用工具；高风险操作会请求审批。不要伪造工具输出，完成后总结改动和验证结果。",
+            ),
+            allowed_tools,
+            approval,
+            max_steps: env_u32("OPENBOT_MAX_STEPS", 50)?,
+            max_tool_calls: env_u32("OPENBOT_MAX_TOOL_CALLS", 100)?,
+            max_output_tokens: env_u32("OPENBOT_MAX_TOKENS", 8_192)?,
+            turn_timeout_ms: env_u64("OPENBOT_TURN_TIMEOUT_MS", 30 * 60 * 1000)?,
+            approval_timeout_ms: env_u64("OPENBOT_APPROVAL_TIMEOUT_MS", 5 * 60 * 1000)?,
+        })
+    }
+}
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| default.to_owned())
+}
+
+fn env_u32(name: &'static str, default: u32) -> Result<u32, ConfigError> {
+    match std::env::var(name) {
+        Err(_) => Ok(default),
+        Ok(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| ConfigError::Invalid(name, raw)),
+    }
+}
+
+fn env_u64(name: &'static str, default: u64) -> Result<u64, ConfigError> {
+    match std::env::var(name) {
+        Err(_) => Ok(default),
+        Ok(raw) => raw
+            .parse::<u64>()
+            .map_err(|_| ConfigError::Invalid(name, raw)),
+    }
+}
+
+fn parse_protocol(raw: &str) -> Option<ModelProtocol> {
+    match raw.to_ascii_lowercase().as_str() {
+        "chat_completions" | "chat" | "openai-chat" => Some(ModelProtocol::ChatCompletions),
+        "responses" | "openai-responses" => Some(ModelProtocol::Responses),
+        "messages" | "anthropic" => Some(ModelProtocol::Messages),
+        _ => None,
+    }
+}
+
+fn parse_approval(raw: &str) -> Option<ApprovalPolicy> {
+    match raw.to_ascii_lowercase().as_str() {
+        "never" => Some(ApprovalPolicy::Never),
+        "on_risk" | "on-risk" => Some(ApprovalPolicy::OnRisk),
+        "always" => Some(ApprovalPolicy::Always),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "config_test.rs"]
+mod tests;

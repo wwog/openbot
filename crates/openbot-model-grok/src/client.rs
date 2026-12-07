@@ -439,7 +439,7 @@ fn item_has_image(item: &ModelItem) -> bool {
     match item {
         ModelItem::User { parts } | ModelItem::ToolResult { parts, .. } => parts
             .iter()
-            .any(|part| matches!(part, openbot_model::ContentPart::Image { .. })),
+            .any(|part| matches!(part, openbot_model::ContentPart::Image(_))),
         _ => false,
     }
 }

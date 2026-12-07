@@ -1,0 +1,294 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use kameo::actor::Spawn;
+use openbot_actors::bus::EventBus;
+use openbot_actors::session::SessionConfig;
+use openbot_actors::supervisor::{SupervisorActor, SupervisorInit};
+use openbot_core::{AgentId, ApprovalPolicy, ModelRef, PromptPlan, SessionId, ToolPolicy};
+use openbot_store::{MemorySessionLog, MemorySessionRecordStore};
+use openbot_testkit::fake_model::{
+    FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
+    response_with_tool_calls,
+};
+use openbot_tools::ToolRegistry;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+use crate::state::GatewayState;
+
+struct App {
+    _dir: tempfile::TempDir,
+    router: Router,
+    bus: EventBus,
+    model: Arc<FakeModelProvider>,
+}
+
+async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let model = Arc::new(FakeModelProvider::new(fake_capabilities(), exchanges));
+    let mut providers = openbot_actors::agent::StaticProviderResolver::new();
+    providers.register("fake", "fake-model", model.clone());
+    let spec = openbot_core::AgentSpec::new(
+        AgentId::from_string("coder"),
+        1,
+        ModelRef::new("fake", "fake-model"),
+        PromptPlan {
+            system: vec!["be precise".to_owned()],
+            project_instructions: None,
+        },
+    )
+    .with_tools(ToolPolicy {
+        allow: vec!["shell".to_owned()],
+        deny: vec![],
+        approval,
+    });
+    let agent = spec.agent_ref();
+    let log = Arc::new(MemorySessionLog::new());
+    let bus = EventBus::default();
+    let supervisor = SupervisorActor::spawn(SupervisorInit {
+        log: log.clone(),
+        records: Arc::new(MemorySessionRecordStore::new()),
+        bus: bus.clone(),
+        clock: Arc::new(openbot_core::SystemClock),
+        providers: Arc::new(providers),
+        tools: Arc::new(ToolRegistry::new()),
+        config: SessionConfig {
+            approval_timeout_ms: 5_000,
+            ..SessionConfig::default()
+        },
+        initial_agents: vec![spec],
+        initial_records: Vec::new(),
+    });
+    let state = GatewayState::new(
+        supervisor,
+        log,
+        bus.clone(),
+        agent,
+        dir.path().to_path_buf(),
+    );
+    App {
+        _dir: dir,
+        router: router(state),
+        bus,
+        model,
+    }
+}
+
+async fn call(app: &App, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |value| {
+            Body::from(serde_json::to_vec(&value).expect("json"))
+        }))
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn create_session(app: &App) -> SessionId {
+    let (status, body) = call(app, Method::POST, "/api/sessions", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "create: {body}");
+    SessionId::from_string(body["session_id"].as_str().expect("session_id").to_owned())
+}
+
+async fn wait_terminal(
+    rx: &mut tokio::sync::broadcast::Receiver<openbot_core::SessionStreamEvent>,
+    session_id: &SessionId,
+) -> openbot_core::EventEnvelope {
+    let future = async {
+        loop {
+            match rx.recv().await {
+                Ok(openbot_core::SessionStreamEvent::Durable { event })
+                    if &event.session_id == session_id && event.payload.is_terminal() =>
+                {
+                    return *event;
+                }
+                Ok(_) => continue,
+                Err(error) => panic!("bus closed: {error}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .expect("terminal timeout")
+}
+
+#[tokio::test]
+async fn health_and_readiness_are_exposed() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let (status, _) = call(&app, Method::GET, "/healthz", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, Method::GET, "/readyz", None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn create_list_get_and_message_roundtrip() {
+    let app = app(
+        vec![FakeExchange::completed(response_with_text("gateway ok"))],
+        ApprovalPolicy::Never,
+    )
+    .await;
+    let session_id = create_session(&app).await;
+    let (status, sessions) = call(&app, Method::GET, "/api/sessions", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sessions.as_array().expect("array").len(), 1);
+    let (status, info) = call(
+        &app,
+        Method::GET,
+        &format!("/api/sessions/{session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["status"], "idle");
+
+    let mut rx = app.bus.subscribe();
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/messages"),
+        Some(json!({ "text": "hello" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "send: {accepted}");
+    assert_eq!(accepted["queue_position"], 1);
+    let terminal = wait_terminal(&mut rx, &session_id).await;
+    assert!(matches!(
+        terminal.payload,
+        openbot_core::EventPayload::TurnCompleted { .. }
+    ));
+    assert_eq!(app.model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn empty_message_is_rejected_with_actionable_error() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let session_id = create_session(&app).await;
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/messages"),
+        Some(json!({ "text": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert!(body["error"]["next"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn unknown_session_is_404() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let (status, body) = call(&app, Method::GET, "/api/sessions/sess_missing", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+}
+
+#[tokio::test]
+async fn approval_can_be_resolved_over_http() {
+    let call_tool = openbot_model::ModelToolCall {
+        id: "call_1".to_owned(),
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"printf approved"}"#.to_owned(),
+    };
+    let app = app(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![call_tool])),
+            FakeExchange::completed(response_with_text("done")),
+        ],
+        ApprovalPolicy::Always,
+    )
+    .await;
+    let session_id = create_session(&app).await;
+    let mut rx = app.bus.subscribe();
+    let (status, _) = call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/messages"),
+        Some(json!({ "text": "approve" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let approval_id = loop {
+        match rx.recv().await.expect("event") {
+            openbot_core::SessionStreamEvent::Durable { event }
+                if event.session_id == session_id =>
+            {
+                if let openbot_core::EventPayload::ApprovalRequested { approval_id, .. } =
+                    event.payload
+                {
+                    break approval_id;
+                }
+            }
+            _ => {}
+        }
+    };
+    let (status, resolved) = call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/approvals/{approval_id}"),
+        Some(json!({ "decision": "approve" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "resolve: {resolved}");
+    assert_eq!(resolved["resolved"], true);
+    let terminal = wait_terminal(&mut rx, &session_id).await;
+    assert!(matches!(
+        terminal.payload,
+        openbot_core::EventPayload::TurnCompleted { .. }
+    ));
+}
+
+#[tokio::test]
+async fn events_endpoint_replays_durable_frames() {
+    let app = app(
+        vec![FakeExchange::completed(response_with_text("replay"))],
+        ApprovalPolicy::Never,
+    )
+    .await;
+    let session_id = create_session(&app).await;
+    let mut rx = app.bus.subscribe();
+    call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/messages"),
+        Some(json!({ "text": "hello" })),
+    )
+    .await;
+    let _ = wait_terminal(&mut rx, &session_id).await;
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/sessions/{session_id}/events?from_seq=0"))
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .expect("frame timeout")
+        .expect("frame")
+        .expect("data frame");
+    let data = frame.into_data().expect("data");
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.contains("id: 1"), "frame: {text}");
+    assert!(text.contains("event: durable"), "frame: {text}");
+    assert!(
+        text.contains("\"event\":\"session_created\""),
+        "frame: {text}"
+    );
+}

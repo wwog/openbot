@@ -44,10 +44,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ContentPart::Text(
                     "What is in this image? Answer in one short sentence.".to_string(),
                 ),
-                ContentPart::Image {
+                ContentPart::Image(openbot_model::ImageContent {
                     media_type: "image/png".to_string(),
                     source: ImageSource::Base64(TINY_PNG_BASE64.to_string()),
-                },
+                }),
             ],
         }],
         params: SamplingParams {

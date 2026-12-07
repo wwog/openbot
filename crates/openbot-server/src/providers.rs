@@ -1,0 +1,116 @@
+//! 组合根：从 ServerConfig 构造 AgentSpec、provider 和内置工具。
+//! 密钥只从 env 读取一次，不进入 AgentSpec/事件/日志。
+//! 启动时校验工具白名单，未知工具 fail fast。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use openbot_actors::agent::StaticProviderResolver;
+use openbot_core::{AgentId, AgentLimits, AgentSpec, ModelRef, PromptPlan, ToolPolicy};
+use openbot_model::{ModelConfig, ModelProvider};
+use openbot_model_grok::GrokModel;
+use openbot_tools::{ApplyPatchTool, ShellTool, ToolRegistry};
+
+use crate::config::ServerConfig;
+
+/// provider/agent 构造错误；不包含密钥值。
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    #[error("environment variable {0} is not set")]
+    MissingKey(String),
+    #[error("failed to build model provider: {0}")]
+    Model(String),
+    #[error("tool {0} is not registered")]
+    UnknownTool(String),
+}
+
+/// provider 构造结果。
+pub struct BuiltProvider {
+    pub model: ModelRef,
+    pub provider: Arc<dyn ModelProvider>,
+}
+
+/// 构造单个模型 provider。
+pub fn build_provider(config: &ServerConfig) -> Result<BuiltProvider, ProviderError> {
+    let api_key = std::env::var(&config.api_key_env)
+        .map_err(|_| ProviderError::MissingKey(config.api_key_env.clone()))?;
+    if api_key.trim().is_empty() {
+        return Err(ProviderError::MissingKey(config.api_key_env.clone()));
+    }
+    let mut model_config = ModelConfig::new(
+        config.protocol,
+        config.base_url.clone(),
+        api_key,
+        config.model.clone(),
+    );
+    model_config.max_tokens = Some(config.max_output_tokens);
+    model_config.context_window = 128_000;
+    model_config.idle_timeout = Duration::from_secs(60);
+    model_config.total_timeout = Duration::from_millis(config.turn_timeout_ms.max(1_000));
+    let provider =
+        GrokModel::new(model_config).map_err(|error| ProviderError::Model(error.to_string()))?;
+    Ok(BuiltProvider {
+        model: ModelRef::new(config.model_provider.clone(), config.model.clone()),
+        provider: Arc::new(provider),
+    })
+}
+
+/// 内置工具集；shell 与 apply_patch 共用 session cwd。
+pub fn build_tools(config: &ServerConfig) -> Result<ToolRegistry, ProviderError> {
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(ShellTool::new()))
+        .expect("shell tool name is unique");
+    registry
+        .register(Arc::new(ApplyPatchTool::new()))
+        .expect("apply_patch tool name is unique");
+    for name in &config.allowed_tools {
+        if !registry.contains(name) {
+            return Err(ProviderError::UnknownTool(name.clone()));
+        }
+    }
+    Ok(registry)
+}
+
+/// 构造 AgentSpec 并注册 provider。
+pub fn build_agent(
+    config: &ServerConfig,
+) -> Result<(AgentSpec, StaticProviderResolver), ProviderError> {
+    let built = build_provider(config)?;
+    let mut resolver = StaticProviderResolver::new();
+    resolver.register(
+        built.model.provider.clone(),
+        built.model.model.clone(),
+        built.provider,
+    );
+    Ok((agent_spec(config, built.model), resolver))
+}
+
+/// 纯函数构造规范；测试可复用。
+#[must_use]
+pub fn agent_spec(config: &ServerConfig, model: ModelRef) -> AgentSpec {
+    AgentSpec::new(
+        AgentId::from_string(config.agent_id.clone()),
+        config.agent_version,
+        model,
+        PromptPlan {
+            system: vec![config.system_prompt.clone()],
+            project_instructions: None,
+        },
+    )
+    .with_tools(ToolPolicy {
+        allow: config.allowed_tools.clone(),
+        deny: Vec::new(),
+        approval: config.approval.clone(),
+    })
+    .with_limits(AgentLimits {
+        max_steps: config.max_steps,
+        max_tool_calls: config.max_tool_calls,
+        turn_timeout_ms: config.turn_timeout_ms,
+        max_output_tokens: config.max_output_tokens,
+    })
+}
+
+#[cfg(test)]
+#[path = "providers_test.rs"]
+mod tests;

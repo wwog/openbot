@@ -1,0 +1,8 @@
+{
+  "name": "openbot",
+  "private": true,
+  "description": "OpenBot is SuperAgent",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

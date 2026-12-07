@@ -15,7 +15,9 @@ pub use capabilities::{
     HostedToolMask, ModelCapabilities, PromptCacheSupport, ReasoningSupport,
     StructuredOutputSupport, ToolChoiceModes,
 };
-pub use conversation::{ContentPart, ImageSource, ModelItem, ModelToolCall, ProviderState};
+pub use conversation::{
+    ContentPart, ImageContent, ImageSource, ModelItem, ModelToolCall, ProviderState,
+};
 pub use error::{ErrorPhase, ModelError, ModelErrorKind};
 pub use event::{DeltaChannel, DiagnosticKind, ModelEvent};
 pub use provider::{ModelEventStream, ModelProvider};

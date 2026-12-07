@@ -958,7 +958,12 @@ enum ModelItem {
 
 enum ContentPart {
     Text(String),
-    Image { media_type: String, source: ImageSource },
+    Image(ImageContent),
+}
+
+struct ImageContent {
+    media_type: String,
+    source: ImageSource,
 }
 
 enum ImageSource {
@@ -979,6 +984,8 @@ struct ProviderState {
 规则：
 
 - `Vec<ModelItem>` 的顺序就是 provider 看到的顺序；reasoning 是 assistant 的兄弟项，不塞进 assistant。
+- `ContentPart`/`ImageSource` 的 newtype variant 必须用 adjacent tagging（`type` + `content`）：
+  internally tagged 无法序列化 `Text(String)`，会让日志/SSE 在含图片或文本 part 时失败。
 - 多个 `System` 合法；Chat 逐条映射，Messages 合并为 system blocks，Responses 走 instructions/system items。
 - `ProviderState` 保存无法中立表达的字段（Responses reasoning item、hosted tool payload、Anthropic thinking 原始块）；adapter 优先原样回传，缺失时再从 text/signature 重建。
 - `ProviderState` 只在同 protocol + 同 model + 同 adapter schema 下有效；跨协议/跨模型/跨 adapter 切换时必须显式转换或丢弃，不能把旧状态塞给新 provider。
@@ -1448,6 +1455,7 @@ crates/
 
 ```text
 core ← api ← actors ← server
+core → model（只依赖规范数据类型；不引入 HTTP/IO）
 core ← capabilities ← actors
 model ← model-grok
 store ← actors
