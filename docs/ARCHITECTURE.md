@@ -715,7 +715,7 @@ EventEnvelope {
 }
 ```
 
-- `v` 是事件 schema 版本；replay 用 upcaster。
+- `v` 是事件 schema 版本；当前写入 v2，replay 接受 v1..=v2，v1 显式 upcast；replay 用 upcaster。
 - 不允许改变已有字段语义；只加字段或新版本。
 - AgentSpec/prompt/tool schema 都有 `content_hash`，进事件。
 - 旧日志在新 binary 上必须能 replay；不能则阻止升级或显式迁移。

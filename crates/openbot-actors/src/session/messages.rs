@@ -63,6 +63,12 @@ pub enum EnqueueRejected {
     WriterClosed,
 }
 
+/// drain 请求：拒绝新输入、清空队列、active 到期取消、flush 后置 drained。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrainRequest {
+    pub deadline_ms: u64,
+}
+
 /// 查询请求。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryRequest;
@@ -146,6 +152,8 @@ pub struct SessionSnapshot {
     pub active_turn: Option<TurnInfo>,
     pub pending_approvals: Vec<ApprovalInfo>,
     pub last_seq: u64,
+    /// drain flush 已完成；Supervisor drain 以此判断可退出。
+    pub drained: bool,
 }
 
 /// worker 发起审批；actor 立即返回 id + 待决 receiver。

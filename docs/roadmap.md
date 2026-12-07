@@ -4,7 +4,7 @@
 
 ## 0. 当前状态（2026-12-07）
 
-M0 + M1 已落地：
+M0 + M1 + M2 + M3 + M4 + M5 已落地：
 
 - `openbot-core`：类型化 id、AgentSpec/SessionSpec、durable 事件、Turn 状态机、TurnOutcome、审批策略。
 - `openbot-model` + `openbot-model-grok`：协议层（此前已完成）。
@@ -14,12 +14,29 @@ M0 + M1 已落地：
 - `openbot-gateway`：HTTP + SSE + 内嵌最小 UI；`id=seq`、`Last-Event-ID`、lagged 断开回放。
 - `openbot-server`：组合根、env 配置、bin。
 - `openbot-testkit`：脚本化模型（文本、工具、挂起、流错误、preflight 错误、panic）。
+- Bot（M2）：`BotSpec/BotDecision`、`ConversationStore/BindingStore`（内存+文件）、
+  `BotActor` Ingest 队列、`emit_decision` 结构化路由、2 轮硬上限、fallback、dispatch/ensure_session、
+  显式 session 快路径、Supervisor `RegisterBot/EnsureBot` 接线、HTTP/SSE 入口。
+- Memory（M2）：`MemoryStore` scope/provenance/recall/write，内存+文件实现；Bot 自动召回，
+  `emit_decision.remember` 写入 provenance。
+- A2A（M3）：Agent Card、JSON-RPC `SendMessage/GetTask/CancelTask`、TaskStore
+  task↔turn/session/messageId 映射与幂等、INPUT_REQUIRED/COMPLETED/CANCELED/FAILED 状态映射、
+  HTTP `/.well-known/agent-card.json` + `POST /a2a`、文件 TaskStore；`SendStreamingMessage/SubscribeToTask`
+  的 SSE 帧、`id=seq`、`Last-Event-ID` 回放。
+- 恢复/drain（M4）：Supervisor drain ack、Session 拒绝新输入/取消队列/到期取消 active/writer flush；
+  kill -9 后尾部半条截断、in-flight turn 置 Interrupted、文件日志重启恢复；事件 schema v2 写入门禁、
+  v1 日志 upcast 后 replay；`openbot-supervisord` 子进程监督、健康检查、PID、异常重启、
+  SIGHUP drain+restart、SIGTERM drain+退出；`/admin/drain`、`/admin/status` Bearer 保护。
+- Node/remote（M5）：NodeActor 状态机（Connecting/Ready/Unreachable/Draining/Stopped）、
+  心跳租约、command_id 幂等缓存、EventSink 批量回传按 seq 去重、终态批次失败重试直到 ack；
+  kameo remote wire actor（`openbot.node`）、`KameoNodePeer`、`SupervisorNodeService`；
+  server `OPENBOT_REMOTE_LISTEN` 可选注册。
 
 门禁状态：
 
 - `cargo fmt --all --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过。
-- `cargo test --workspace`：239 passed（含 4 个 server 端到端、10 个 gateway、52 个 actors、golden 契约）。
+- `cargo test --workspace`：309 passed（含 8 个 server/进程端到端、19 个 a2a、13 个 gateway、78 个 actors、6 个 memory、22 个 store、41 个 core、golden 契约）。
 - 微基准（本机 release）：turn 全迁移 73.1 ns/op；事件 serde 往返 731.9 ns/op。
 - 本机 HTTP 粗测：创建 session p99 1.23ms（60 次）；in-process `Accepted` p99 1.16ms（测试 `enqueue_accepted_p99_stays_within_memory_slo`）。
 - 未实现 `Strict` 模式（commit 后才 Accepted）；当前是 Balanced：Accepted 先于 durable commit。
@@ -30,6 +47,12 @@ M0 + M1 已落地：
 - 工具往返：`shell` 调用 → `ToolResult` → 第二轮模型 → 完成。
 - 审批：`OPENBOT_APPROVAL=always` 下 UI 展示风险/参数/超时，允许后工具执行并完成。
 - UI：会话历史、流式文本、工具卡、审批卡、取消按钮均可用。
+- Bot HTTP/SSE：真实 DeepSeek 调用 `emit_decision`；`remember` 写入 memory provenance；
+  同一 conversation 的第二条消息召回该事实并按“偏好中文”回答。
+- A2A：真实 DeepSeek 下 Agent Card 可发现；`SendMessage` 返回 submitted task；
+  `GetTask` 轮询到 completed 并返回 final artifact。
+- A2A streaming：真实 DeepSeek 下 `SendStreamingMessage` 返回 submitted/working 状态帧与
+  completed Task artifact；带 `Last-Event-ID` 的 `SubscribeToTask` 只回放后续终态。
 
 ## 1. M0/M1 验收清单
 
@@ -44,7 +67,29 @@ M0 + M1 已落地：
 | SSE `Last-Event-ID` 重连 | `e2e.rs`、`gateway/sse_test.rs` | 通过 |
 | 崩溃恢复 / 重启历史 | `supervisor_test.rs::startup_restores...`、`e2e.rs::file_store_restart...` | 通过 |
 | worker panic 隔离 | `actor_test.rs::worker_panic_is_contained...` | 通过 |
-| golden：事件 JSON / 工具 schema / AgentSpec hash | `event_test.rs`、`shell_test.rs`、`apply_patch_test.rs`、`spec_test.rs` | 通过 |
+| golden：事件 JSON / 工具 schema / AgentSpec hash / emit_decision schema | `event_test.rs`、`shell_test.rs`、`apply_patch_test.rs`、`spec_test.rs`、`bot/context_test.rs` | 通过 |
+| Bot 结构化路由 / 2 轮上限 | `bot/context_test.rs`、`bot/actor_test.rs::round_limit_is_two_and_falls_back_to_ask` | 通过 |
+| Bot dispatch / ensure_session / 快路径 | `bot/actor_test.rs`、`supervisor_test.rs::bot_ensure_session_dispatches_through_supervisor` | 通过 |
+| Bot 重启不丢绑定与上下文 | `bot/actor_test.rs::restart_reuses_persisted_binding_and_recent_context` | 通过 |
+| conversation 绑定 TTL | `bot/actor_test.rs::expired_binding_is_removed_before_routing` | 通过 |
+| Memory recall/write + provenance | `openbot-memory/src/store_test.rs`、`bot/actor_test.rs::remember_writes_memory_with_provenance_and_recalls_it` | 通过 |
+| Bot HTTP/SSE 入口 | `gateway/routes_test.rs::bot_http_ingests_and_streams_bot_events`、`server/tests/e2e.rs::bot_http_entry_routes_through_server_composition` | 通过 |
+| A2A Agent Card golden | `openbot-a2a/src/card_test.rs` | 通过 |
+| A2A Send/Get + messageId 幂等 | `openbot-a2a/src/service_test.rs::send_get_task_and_message_id_idempotency` | 通过 |
+| A2A Cancel / INPUT_REQUIRED | `service_test.rs::cancel_task_maps_to_canceled`、`approval_maps_to_input_required_and_resumes` | 通过 |
+| A2A TaskStore 文件重启幂等 | `openbot-a2a/src/store_test.rs` | 通过 |
+| A2A HTTP Card/JSON-RPC | `openbot-a2a/src/routes_test.rs`、`server/tests/e2e.rs::a2a_http_card_send_get_and_idempotency` | 通过 |
+| A2A SSE 流式/Last-Event-ID | `service_test.rs::streaming_frames...`、`routes_test.rs::streaming_sse...`、`server/tests/e2e.rs::a2a_streaming...` | 通过 |
+| Drain（active/queued/拒绝新输入） | `supervisor_test.rs::drain_cancels_active_turn...` | 通过 |
+| kill -9 恢复（半条/in-flight） | `supervisor_recovery_test.rs::kill9_partial_tail...` | 通过 |
+| Schema 门禁 / v1 replay | `event_test.rs` v1 upcast、`supervisor_recovery_test.rs` v1 日志 replay | 通过 |
+| Admin drain/token/readyz | `gateway/routes_test.rs::admin_drain_requires_token_and_flips_readyz` | 通过 |
+| 进程级 kill -9 + SIGHUP 更新 | `server/tests/supervisord_e2e.rs::supervisord_recovers_child_after_kill9_and_drains_on_update` | 通过 |
+| Node 心跳/租约/Unreachable | `actors/node/actor_test.rs::heartbeat_sets_ready_and_lease_expiry...` | 通过 |
+| 远端命令幂等 | `node/actor_test.rs::command_retry_is_idempotent_after_lost_ack`、`node/service_test.rs` | 通过 |
+| 远端订阅终态不丢 | `node/actor_test.rs::subscription_delivers_terminal_batch_with_retry`、`partition_marks...` | 通过 |
+| EventSink 批量去重 | `node/sink_test.rs` | 通过 |
+| kameo remote 接线 | `node/remote_test.rs::kameo_remote_self_lookup_roundtrip` | 通过 |
 | 首 token 前重试 / 后不重试 | `actor_test.rs` retry 用例 | 通过 |
 | UI 冒烟 | 浏览器实测：创建会话、流式回复、工具卡、审批允许 | 通过 |
 | Accepted p99 | `actor_test.rs::enqueue_accepted_p99_stays_within_memory_slo` | 1.16ms ≤ 20ms |
@@ -64,6 +109,86 @@ M0 + M1 已落地：
 11. **`client_msg_id` 幂等只覆盖进程生命周期**：重启后未完成 turn 已标记 Interrupted，重试会作为新输入；持久幂等属于 M3 TaskStore。
 12. **取消后的副作用不做回滚**：工具已产生的写入保留；`ToolResult` 若在终态后到达会被 epoch 围栏丢弃。
 
+## 2.1 M2 完成清单
+
+- Ingest 立即返回 `BotAccepted`；每 conversation 一个 BotActor，mailbox 串行、路由 task 不占 actor。
+- 路由模型只允许 `emit_decision`；第 1 轮 Auto、第 2 轮强制 Function；两轮无决定走 Ask fallback。
+- `reply/ask/ignore/dispatch/ensure_session` 五种决定；dispatch 前校验目录，ensure_session 用 conversation 稳定 client_key。
+- conversation→session 绑定持久化（TTL），最近 20 条消息持久化；新 BotActor 用同一 store 能恢复绑定和上下文。
+- 显式 `target_session` 快路径跳过模型。
+- Supervisor 注册 BotSpec、按 conversation 懒创建 BotActor，`SupervisorBotServices` 完成目录/创建/派发。
+- MemoryStore scope/provenance/recall/write；Bot 自动召回，`remember` 写入来源（bot/message/model）。
+- HTTP/SSE：`POST /api/bots/{conversation}/messages`、`GET .../messages`、`GET .../events`。
+
+M2 已知边界（不阻塞 M3）：
+
+- memory recall 是关键词 + CJK bigram，不是向量检索；无 embedding 后端。
+- Bot SSE 是 live-only；历史消息用 `GET /messages`，重连不回放 BotEvent。
+- Bot 暂无专用聊天 UI；HTTP/SSE API 已可消费。
+- Bot 审计目前落在 BotEvent/消息/provenance，不单独建审计日志。
+
+## 2.2 M3 清单与边界
+
+已完成：
+
+- taskId=TurnId、contextId=SessionId、messageId→task 的 TaskStore 索引，内存+文件实现。
+- `SendMessage` 幂等：重复 messageId 返回同一 task，不重复 enqueue。
+- `GetTask` 从 SessionLog 投影状态；`CancelTask` 取消对应 turn 后返回终态。
+- 状态映射：Submitted/Working/InputRequired/Completed/Canceled/Failed；Completed 返回 final artifact。
+- Agent Card：JSONRPC、streaming=true、skills、supportedInterfaces。
+- HTTP：`GET /.well-known/agent-card.json`、`POST /a2a`。
+- `SendStreamingMessage` / `SubscribeToTask`：durable Event → status-update/Task 帧，SSE `id=seq`，
+  `Last-Event-ID` 从 SessionLog 回放后续事件；lagged 时断开由客户端重连。
+- token delta 不进入 A2A 流；artifact 只在终态 Task 中返回。
+
+M3 已知边界（不阻塞 M4）：
+
+- A2A 侧审批续接（客户端如何 resolve INPUT_REQUIRED）、`message.taskId` continuation 未做。
+- Agent Card 鉴权/securitySchemes、限流、push notifications 未做。
+- `TaskStore` 是每 task JSON + message 索引文件；未接 SQLite。
+- 流式帧只投影状态边界，不转发 assistant delta。
+
+## 2.3 M4 清单与边界
+
+已完成：
+
+- `Drain { deadline_ms } → DrainAck`：拒绝新 session/turn，取消排队 turn，active 到期取消，writer flush 后 ack；
+  `IsDraining` 驱动 `/readyz` 503；server Ctrl-C 先 drain 再退出。
+- kill -9 恢复：文件日志尾部半条截断；启动 replay 把未完成 turn 写 `TurnInterrupted`；
+  `SessionRecovered` 先于新 turn；恢复后可继续 enqueue。
+- 事件 schema：写入必须 v2；replay 接受 v1..=v2，v1 显式 upcast 到 v2；低于/高于范围拒绝。
+- `openbot-supervisord`：拉起/健康检查/PID/异常重启；SIGHUP drain+restart；SIGTERM/SIGINT drain+退出；
+  drain 通过 `/admin/drain`，随后 SIGTERM 让 axum 退出；`/admin/status` 可查询。
+- 进程级测试：真实 child `kill -9` 后 supervisor 重启、replay 出 `TurnInterrupted`；SIGHUP 让 active turn
+  以 `TurnCancelled` 结束并重启；SIGTERM 后进程与健康检查一起消失。
+
+M4 已知边界（不阻塞 M5）：
+
+- snapshot/压缩/投影重建未做；恢复仍是 replay 全量日志。
+- schema 只支持 v1→v2 identity；未来字段迁移需真实 upcaster。
+- drain 期间 HTTP 连接靠 axum graceful shutdown；未做 Last-Event-ID 断线提示。
+- supervisord 的二进制替换由外部完成（SIGHUP 重新 exec 同路径）。
+- `openbot-supervisord` bin 暂随 `openbot-server` package，复用组合根构建与进程测试；后续可拆独立 crate。
+
+## 2.4 M5 清单与边界
+
+已完成：
+
+- `NodePeer`/`EventSource`/`EventSink` 端口；NodeActor 连接状态、心跳 lease、Unreachable 语义。
+- command_id 本地缓存 + 远端 service 缓存；丢失 ack 后重试不会重复执行。
+- 订阅先从 SessionLog 按 seq 回放，再切 EventBus；批次按 seq 去重，终态批次失败持续重试直到 ack。
+- kameo remote：`RemoteNodeActor`（remote id `openbot.node`）、execute/deliver/heartbeat 三种 remote message、
+  `KameoNodePeer` lookup/ask、`SupervisorNodeService` Spawn/Stop/EventSink。
+- server 可选 `OPENBOT_REMOTE_LISTEN` 启动 swarm 并注册 `node/{id}`；自环 lookup 测试通过。
+
+M5 已知边界（不阻塞 M6）：
+
+- 尚未做跨进程两台节点的真实 placement/迁移；v1 不做自动 failover。
+- 心跳目前由调用方/测试驱动，没有独立后台 heartbeat loop。
+- EventSink 默认内存实现；未持久化 pending 批次。
+- remote 传输未做 peer allowlist/身份校验/TLS；部署层负责。
+- `Subscribe` 在本地 NodeActor 启动 source→peer 转发；不是远端反向命令。
+
 ## 3. 架构偏差（需在后续阶段收敛）
 
 | 偏差 | 现状 | 收敛计划 |
@@ -79,10 +204,10 @@ M0 + M1 已落地：
 
 | 阶段 | 交付 | 退出条件 |
 |---|---|---|
-| M2 | Bot + memory + 路由绑定 + 派发 | Bot 重启不丢上下文；2 轮上限；快路径/回退 |
-| M3 | A2A server + Agent Card + TaskStore | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
-| M4 | 恢复 + drain + supervisord + schema 版本 | kill -9 恢复；升级后补事件；旧日志 replay |
-| M5 | kameo remote + NodeActor + EventSink | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
+| M2 | Bot + memory + 路由绑定 + 派发（已完成） | Bot 重启不丢上下文；2 轮上限；快路径/回退 |
+| M3 | A2A server + Agent Card + TaskStore（已完成） | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
+| M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
+| M5 | kameo remote + NodeActor + EventSink（已完成；跨进程 placement 边界） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
 | M6 | MCP + skills + boa code mode + 完整 UI | 降级/预算终止可测；安全测试通过 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。

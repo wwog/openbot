@@ -143,7 +143,7 @@ fn user_input_event_json_is_golden() {
     let json = serde_json::to_string(&env).expect("serialize golden event");
     assert_eq!(
         json,
-        r#"{"v":1,"session_id":"sess_golden","seq":1,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000000,"kind":"user_input","payload":{"event":"user_input","data":{"client_msg_id":"cmsg_golden","parts":[{"type":"text","content":"hello"}]}}}"#
+        r#"{"v":2,"session_id":"sess_golden","seq":1,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000000,"kind":"user_input","payload":{"event":"user_input","data":{"client_msg_id":"cmsg_golden","parts":[{"type":"text","content":"hello"}]}}}"#
     );
 }
 
@@ -167,6 +167,23 @@ fn tool_result_event_json_is_golden() {
     let json = serde_json::to_string(&env).expect("serialize golden event");
     assert_eq!(
         json,
-        r#"{"v":1,"session_id":"sess_golden","seq":2,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000001,"kind":"tool_result","payload":{"event":"tool_result","data":{"call_id":"call_1","name":"shell","parts":[{"type":"text","content":"ok"}],"is_error":false,"duration_ms":3,"truncated":false}}}"#
+        r#"{"v":2,"session_id":"sess_golden","seq":2,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000001,"kind":"tool_result","payload":{"event":"tool_result","data":{"call_id":"call_1","name":"shell","parts":[{"type":"text","content":"ok"}],"is_error":false,"duration_ms":3,"truncated":false}}}"#
     );
+}
+
+#[test]
+fn v1_log_is_upcast_to_current_schema() {
+    let mut env = envelope(EventPayload::SessionArchived);
+    env.v = 1;
+    let upcast = env.upcast_for_replay().expect("v1 replay");
+    assert_eq!(upcast.v, EVENT_SCHEMA_VERSION);
+    upcast.validate().expect("upcasted current");
+}
+
+#[test]
+fn schema_below_minimum_is_rejected() {
+    let mut env = envelope(EventPayload::SessionArchived);
+    env.v = 0;
+    let err = env.upcast_for_replay().expect_err("v0");
+    assert!(err.to_string().contains("unsupported replay schema"));
 }

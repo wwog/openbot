@@ -20,6 +20,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+openbot-memory = { workspace = true }
 openbot-testkit = { workspace = true }
 openbot-tools = { workspace = true }
 http-body-util = "0.1"

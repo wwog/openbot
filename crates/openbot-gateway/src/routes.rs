@@ -9,18 +9,21 @@ use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use openbot_actors::bot::{BotRejected, Ingest};
 use openbot_actors::session::{
     CancelRequest, EnqueueMode, EnqueueRejected, EnqueueTurn, QueryRequest, ResolveRequest,
     SessionCommandError,
 };
 use openbot_actors::supervisor::{
-    EnsureSession, GetSession, GetSessionHandle, ListSessions, SessionInfo, SupervisorError,
+    Drain, DrainAck, EnsureBot, EnsureSession, GetSession, GetSessionHandle, IsDraining,
+    ListSessions, SessionInfo, SupervisorError,
 };
 use openbot_core::{
-    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, SessionId, SessionSpec,
-    TraceId, TurnId,
+    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, SessionId,
+    SessionSpec, TraceId, TurnId,
 };
 use openbot_model::ContentPart;
+use openbot_store::ConversationMessage;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -43,6 +46,13 @@ pub fn router(state: GatewayState) -> Router {
             post(resolve_approval),
         )
         .route("/api/sessions/{session_id}/events", get(events))
+        .route(
+            "/api/bots/{conversation}/messages",
+            get(bot_messages).post(bot_message),
+        )
+        .route("/api/bots/{conversation}/events", get(bot_events))
+        .route("/admin/drain", post(admin_drain))
+        .route("/admin/status", get(admin_status))
         .with_state(state)
 }
 
@@ -86,6 +96,31 @@ pub struct ApprovalBody {
     pub reason: Option<String>,
 }
 
+/// admin drain 请求。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AdminDrainBody {
+    #[serde(default)]
+    pub deadline_ms: Option<u64>,
+}
+
+/// Bot 发消息请求。
+#[derive(Clone, Debug, Deserialize)]
+pub struct BotMessageRequest {
+    pub text: String,
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
+    /// 显式目标 session：走 Bot 快路径。
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Bot 历史查询。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BotMessagesQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
 /// SSE 查询参数。
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct EventsQuery {
@@ -109,10 +144,18 @@ async fn health() -> &'static str {
 }
 
 async fn ready(State(state): State<GatewayState>) -> Result<&'static str, ApiError> {
-    if state.supervisor.is_alive() {
-        Ok("ready")
+    if !state.supervisor.is_alive() {
+        return Err(ApiError::unavailable("supervisor 未运行"));
+    }
+    let draining = state
+        .supervisor
+        .ask(IsDraining)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    if draining {
+        Err(ApiError::unavailable("服务正在排空，暂不接受新请求"))
     } else {
-        Err(ApiError::unavailable("supervisor 未运行"))
+        Ok("ready")
     }
 }
 
@@ -296,6 +339,172 @@ async fn events(
         .into_response())
 }
 
+async fn bot_message(
+    State(state): State<GatewayState>,
+    Path(conversation): Path<String>,
+    Json(request): Json<BotMessageRequest>,
+) -> Result<(StatusCode, Json<openbot_actors::bot::BotAccepted>), ApiError> {
+    let conversation = parse_conversation(&conversation)?;
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::bad_request("消息不能为空", "输入内容后重试"));
+    }
+    if request.text.chars().count() > state.max_message_chars {
+        return Err(ApiError::bad_request(
+            format!("消息过长（上限 {} 字符）", state.max_message_chars),
+            "缩短消息或拆成多条发送",
+        ));
+    }
+    let actor = bot_handle(&state, &conversation).await?;
+    let mut ingest = Ingest::text(text.to_owned());
+    if let Some(id) = request.client_msg_id.filter(|id| !id.trim().is_empty()) {
+        ingest = ingest.with_client_msg_id(ClientMsgId::from_string(id));
+    }
+    if let Some(session_id) = request.session_id.filter(|id| !id.trim().is_empty()) {
+        ingest = ingest.with_target_session(SessionId::from_string(session_id));
+    }
+    let reply = actor
+        .ask(ingest)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("bot actor 不可用: {error}")))?;
+    let accepted = reply.result.map_err(map_bot_rejected)?;
+    Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+async fn bot_messages(
+    State(state): State<GatewayState>,
+    Path(conversation): Path<String>,
+    Query(query): Query<BotMessagesQuery>,
+) -> Result<Json<Vec<ConversationMessage>>, ApiError> {
+    let conversation = parse_conversation(&conversation)?;
+    let bot = state.bot()?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let messages = bot
+        .conversations
+        .recent(&conversation, limit)
+        .await
+        .map_err(|error| ApiError::internal(format!("读取 Bot 消息失败: {error}")))?;
+    Ok(Json(messages))
+}
+
+async fn bot_events(
+    State(state): State<GatewayState>,
+    Path(conversation): Path<String>,
+) -> Result<Response, ApiError> {
+    let conversation = parse_conversation(&conversation)?;
+    let bot = state.bot()?;
+    let stream = sse::bot_stream(bot.bus.clone(), conversation);
+    Ok(Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(std::time::Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response())
+}
+
+async fn bot_handle(
+    state: &GatewayState,
+    conversation: &ConversationId,
+) -> Result<kameo::actor::ActorRef<openbot_actors::bot::BotActor>, ApiError> {
+    let bot = state.bot()?;
+    let reply = state
+        .supervisor
+        .ask(EnsureBot {
+            bot_id: bot.default_bot_id.clone(),
+            conversation: conversation.clone(),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("bot router 不可用: {error}")))?;
+    reply.result.map_err(|error| match error {
+        SupervisorError::BotNotRegistered(bot) => ApiError::not_found(format!("Bot {bot} 未注册")),
+        SupervisorError::Draining => ApiError::unavailable("服务正在排空，暂不接受 Bot 消息"),
+        other => ApiError::internal(other.to_string()),
+    })
+}
+
+fn parse_conversation(raw: &str) -> Result<ConversationId, ApiError> {
+    let safe = !raw.is_empty()
+        && raw
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-');
+    if !safe {
+        return Err(ApiError::bad_request(
+            "conversation id 只能包含字母、数字、_、-",
+            "使用稳定的 ASCII conversation id",
+        ));
+    }
+    Ok(ConversationId::from_string(raw))
+}
+
+fn map_bot_rejected(error: BotRejected) -> ApiError {
+    match error {
+        BotRejected::EmptyInput => ApiError::bad_request("消息不能为空", "输入内容后重试"),
+        BotRejected::QueueFull { limit } => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "bot_queue_full",
+            format!("Bot 队列已满（上限 {limit}）"),
+            true,
+            "等待当前消息路由完成后再发送",
+        ),
+        BotRejected::NotRunning => ApiError::unavailable("Bot actor 未运行"),
+    }
+}
+
+async fn admin_drain(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+    Json(body): Json<AdminDrainBody>,
+) -> Result<Json<DrainAck>, ApiError> {
+    authorize_admin(&state, &headers)?;
+    let ack = state
+        .supervisor
+        .ask(Drain {
+            deadline_ms: body.deadline_ms.unwrap_or(5_000),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    Ok(Json(ack))
+}
+
+async fn admin_status(
+    State(state): State<GatewayState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize_admin(&state, &headers)?;
+    let draining = state
+        .supervisor
+        .ask(IsDraining)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    Ok(Json(serde_json::json!({
+        "draining": draining,
+        "version": env!("CARGO_PKG_VERSION"),
+    })))
+}
+
+fn authorize_admin(state: &GatewayState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(token) = &state.admin_token else {
+        return Ok(());
+    };
+    let expected = format!("Bearer {token}");
+    let supplied = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if supplied == expected {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "admin token 缺失或无效",
+            false,
+            "设置 Authorization: Bearer <OPENBOT_ADMIN_TOKEN>",
+        ))
+    }
+}
+
 async fn session_handle(
     state: &GatewayState,
     session_id: &SessionId,
@@ -373,6 +582,10 @@ fn map_supervisor(error: SupervisorError) -> ApiError {
         SupervisorError::Agent(openbot_actors::agent::AgentError::ProviderUnavailable(
             provider,
         )) => ApiError::unavailable(format!("模型 provider {provider} 未配置")),
+        SupervisorError::Bot(message) => {
+            ApiError::bad_request(format!("Bot 定义无效: {message}"), "修正后重新注册")
+        }
+        SupervisorError::BotNotRegistered(bot) => ApiError::not_found(format!("Bot {bot} 未注册")),
         SupervisorError::Draining => ApiError::unavailable("服务正在排空，暂不接受新会话"),
         SupervisorError::SessionNotFound(session) => {
             ApiError::not_found(format!("会话 {session} 不存在"))

@@ -12,6 +12,19 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - `openbot-store`：每 session append-only JSONL、seq 校验、崩溃后尾部半条恢复、目录记录。
 - `openbot-tools`：`shell`、`apply_patch`，含超时、panic 隔离、输出截断与路径边界。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
+- `openbot-actors::bot`：每 conversation 一个 BotActor；`emit_decision` 结构化路由（硬上限 2 轮）、
+  conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
+- `openbot-memory`：带 scope/provenance 的长期事实；recall 关键词 + 时间排序，Bot 路由自动召回，
+  `emit_decision.remember` 写入 provenance。
+- `openbot-a2a`：Agent Card、JSON-RPC `SendMessage/GetTask/CancelTask`、TaskStore
+  的 task↔turn/session/message 映射与 messageId 幂等；`SendStreamingMessage/SubscribeToTask`
+  走 SSE，`id=seq`、`Last-Event-ID` 断线回放；HTTP `/.well-known/agent-card.json` + `POST /a2a`。
+- 恢复与 drain：drain 拒绝新输入、取消队列、到期取消 active、flush 后 ack；kill -9 后尾部半条截断、
+  in-flight turn 置 Interrupted；事件 schema v2 写入门禁，v1 日志读取时 upcast 后 replay。
+- `openbot-supervisord`：监督 server 子进程、健康检查、异常退出重启、PID 文件、SIGHUP drain+重启、
+  SIGTERM drain+退出；与 `/admin/drain`、`/admin/status` 协议配套。
+- Node/remote（M5）：`NodeActor` 连接/心跳/租约、command_id 幂等、EventSink 批量回传与终态重试；
+  kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；server 可用 `OPENBOT_REMOTE_LISTEN` 注册。
 - `openbot-gateway`：HTTP + SSE + 最小 UI；`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
 - `openbot-server`：组合根与可执行入口。
 - `openbot-testkit`：脚本化模型流（含挂起、错误、panic）。
@@ -41,6 +54,12 @@ OPENBOT_APPROVAL=on_risk                   # never | on_risk | always
 OPENBOT_MAX_STEPS=50
 OPENBOT_MAX_TOOL_CALLS=100
 OPENBOT_MAX_TOKENS=8192
+OPENBOT_DRAIN_TIMEOUT_MS=5000
+OPENBOT_ADMIN_TOKEN=                      # 设置后 /admin/* 需要 Bearer
+OPENBOT_MOCK_MODE=echo                    # provider=mock 时：echo | hang
+OPENBOT_NODE_ID=local
+OPENBOT_REMOTE_LISTEN=                    # 例如 /ip4/127.0.0.1/tcp/0
+OPENBOT_REMOTE_LEASE_MS=15000
 ```
 
 ## 验证
@@ -62,7 +81,24 @@ POST   /api/sessions/{id}/messages                   入队用户消息
 POST   /api/sessions/{id}/cancel                     取消 active/queued turn
 POST   /api/sessions/{id}/approvals/{approval_id}    允许/拒绝工具
 GET    /api/sessions/{id}/events?from_seq=N          SSE（durable/ephemeral/lagged）
+POST   /api/bots/{conversation}/messages             Bot 路由（可带 session_id 快路径）
+GET    /api/bots/{conversation}/messages?limit=N     最近 Bot 消息
+GET    /api/bots/{conversation}/events               BotEvent SSE（live）
+GET    /.well-known/agent-card.json                  A2A Agent Card
+POST   /a2a                                          JSON-RPC（流式方法返回 SSE，支持 Last-Event-ID）
 GET    /healthz /readyz
+POST   /admin/drain                                  drain（Bearer token 可选）
+GET    /admin/status                                 drain/版本状态
+```
+
+外部监督：
+
+```bash
+# 先构建 server，默认查找同目录 openbot-server
+cargo build -p openbot-server --bins
+OPENBOT_SUPERVISORD_BIN=target/debug/openbot-server \
+  target/debug/openbot-supervisord
+# SIGHUP = drain + 重启；SIGTERM/SIGINT = drain + 退出
 ```
 
 `Accepted`（202）只表示入队；durable 由 `seq` 连续的事件确认。UI 用 `client_msg_id`
@@ -77,7 +113,9 @@ crates/
   openbot-model-grok grok sampler 适配
   openbot-store     日志/目录持久化
   openbot-tools     工具契约与内置工具
-  openbot-actors    Supervisor/Session/Writer/Worker
+  openbot-memory    长期记忆 + provenance
+  openbot-a2a       Agent Card + JSON-RPC + TaskStore
+  openbot-actors    Supervisor/Session/Writer/Worker + Bot
   openbot-gateway   HTTP/SSE/UI
   openbot-server    组合根与二进制
   openbot-testkit   测试替身
@@ -88,5 +126,7 @@ docs/
 
 ## 已知限制
 
-M2–M6（Bot、memory、A2A、MCP、skills、code mode、远程 actor）尚未实现；
-详细缺口与下一步见 [docs/roadmap.md](docs/roadmap.md)。
+M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
+仍是边界；M6（MCP、skills、code mode、完整 UI）尚未实现；A2A 侧审批续接/task continuation/
+Agent Card 鉴权未做。
+memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。

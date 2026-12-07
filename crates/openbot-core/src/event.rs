@@ -15,7 +15,11 @@ use crate::outcome::{CancelReason, IncompleteReason, TurnError, TurnUsage};
 use crate::turn::TurnState;
 
 /// 事件 schema 版本；只做加法，破坏性变更必须升版本。
-pub const EVENT_SCHEMA_VERSION: u16 = 1;
+/// v2 未新增字段，只把版本门禁显式化；v1 日志在读取时 upcast 到 v2。
+pub const EVENT_SCHEMA_VERSION: u16 = 2;
+
+/// replay 仍接受的最老 schema；低于它必须拒绝，不能猜测。
+pub const MIN_SUPPORTED_EVENT_SCHEMA_VERSION: u16 = 1;
 
 /// 事件类型；与 payload 的 `event` tag 一一对应。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,14 +243,35 @@ impl EventEnvelope {
         self
     }
 
-    /// replay 入口必须调用；坏事件不能被静默投影。
+    /// 写入入口校验：新事件必须是当前 schema。
     pub fn validate(&self) -> Result<(), EventSchemaError> {
         if self.v != EVENT_SCHEMA_VERSION {
             return Err(EventSchemaError::new(format!(
-                "unsupported event schema version {}",
-                self.v
+                "write requires schema version {}, got {}",
+                EVENT_SCHEMA_VERSION, self.v
             )));
         }
+        self.validate_common()
+    }
+
+    /// replay 入口：接受 [MIN_SUPPORTED, CURRENT]，旧版本在这里显式 upcast。
+    /// v1→v2 是 identity（字段未变）；无法识别的版本必须失败，不能静默放行。
+    pub fn upcast_for_replay(mut self) -> Result<Self, EventSchemaError> {
+        if self.v < MIN_SUPPORTED_EVENT_SCHEMA_VERSION || self.v > EVENT_SCHEMA_VERSION {
+            return Err(EventSchemaError::new(format!(
+                "unsupported replay schema version {} (supported {}..={})",
+                self.v, MIN_SUPPORTED_EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION
+            )));
+        }
+        if self.v < EVENT_SCHEMA_VERSION {
+            // v1 与 v2 字段相同；未来字段变化必须在这里做真实转换。
+            self.v = EVENT_SCHEMA_VERSION;
+        }
+        self.validate_common()?;
+        Ok(self)
+    }
+
+    fn validate_common(&self) -> Result<(), EventSchemaError> {
         if self.seq == 0 {
             return Err(EventSchemaError::new("seq must start at 1"));
         }

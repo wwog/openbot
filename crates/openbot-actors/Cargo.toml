@@ -9,6 +9,7 @@ description = "Supervisor, Session, TurnWorker and writer actors for OpenBot"
 [dependencies]
 openbot-core = { workspace = true }
 openbot-model = { workspace = true }
+openbot-memory = { workspace = true }
 openbot-store = { workspace = true }
 openbot-tools = { workspace = true }
 async-trait = { workspace = true }

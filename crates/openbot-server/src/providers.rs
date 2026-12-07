@@ -6,12 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openbot_actors::agent::StaticProviderResolver;
-use openbot_core::{AgentId, AgentLimits, AgentSpec, ModelRef, PromptPlan, ToolPolicy};
+use openbot_core::{
+    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, ModelRef, PromptPlan, ToolPolicy,
+};
 use openbot_model::{ModelConfig, ModelProvider};
 use openbot_model_grok::GrokModel;
 use openbot_tools::{ApplyPatchTool, ShellTool, ToolRegistry};
 
 use crate::config::ServerConfig;
+use crate::mock_provider::{MockMode, mock_provider};
 
 /// provider/agent 构造错误；不包含密钥值。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,18 +75,56 @@ pub fn build_tools(config: &ServerConfig) -> Result<ToolRegistry, ProviderError>
     Ok(registry)
 }
 
+/// 构造默认 BotSpec；与 Agent 共用模型端点，路由只调用 emit_decision。
+#[must_use]
+pub fn build_bot_spec(config: &ServerConfig, agent: AgentRef) -> BotSpec {
+    let bot_id = std::env::var("OPENBOT_BOT_ID").unwrap_or_else(|_| "router".to_owned());
+    let prompt = std::env::var("OPENBOT_BOT_PROMPT").unwrap_or_else(|_| {
+        "你是 OpenBot 的前台路由器。只通过 emit_decision 工具做决定；不要执行工具，也不要伪造会话结果。"
+            .to_owned()
+    });
+    BotSpec::new(
+        BotId::from_string(bot_id),
+        1,
+        model_ref(config),
+        PromptPlan {
+            system: vec![prompt],
+            project_instructions: None,
+        },
+        agent,
+        config.workspace.clone(),
+    )
+}
+
 /// 构造 AgentSpec 并注册 provider。
 pub fn build_agent(
     config: &ServerConfig,
 ) -> Result<(AgentSpec, StaticProviderResolver), ProviderError> {
-    let built = build_provider(config)?;
+    let model = model_ref(config);
     let mut resolver = StaticProviderResolver::new();
-    resolver.register(
-        built.model.provider.clone(),
-        built.model.model.clone(),
-        built.provider,
-    );
-    Ok((agent_spec(config, built.model), resolver))
+    if config.model_provider == "mock" {
+        resolver.register(
+            model.provider.clone(),
+            model.model.clone(),
+            mock_provider(MockMode::parse(&config.mock_mode)),
+        );
+    } else {
+        let built = build_provider(config)?;
+        resolver.register(
+            built.model.provider.clone(),
+            built.model.model.clone(),
+            built.provider,
+        );
+    }
+    Ok((agent_spec(config, model), resolver))
+}
+
+fn model_ref(config: &ServerConfig) -> ModelRef {
+    if config.model_provider == "mock" {
+        ModelRef::new("mock", "mock-model")
+    } else {
+        ModelRef::new(config.model_provider.clone(), config.model.clone())
+    }
 }
 
 /// 纯函数构造规范；测试可复用。

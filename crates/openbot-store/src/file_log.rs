@@ -189,10 +189,13 @@ async fn scan_events(path: &Path, session: &SessionId) -> Result<LogScan, LogErr
                 break;
             }
         };
-        event.validate().map_err(|error| LogError::Schema {
-            seq: event.seq,
-            message: error.to_string(),
-        })?;
+        let seq = event.seq;
+        let event = event
+            .upcast_for_replay()
+            .map_err(|error| LogError::Schema {
+                seq,
+                message: error.to_string(),
+            })?;
         if event.session_id != *session {
             return Err(LogError::Corrupt {
                 line: line_number,

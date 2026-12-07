@@ -17,14 +17,15 @@ mod worker;
 mod writer;
 
 pub use actor::{
-    ApprovalTimedOut, SessionActor, SessionConfig, SessionInit, WorkerEvent, WorkerPanicked,
+    ApprovalTimedOut, DrainDeadline, DrainFlushed, SessionActor, SessionConfig, SessionInit,
+    WorkerEvent, WorkerPanicked,
 };
 pub use approvals::ApprovalInfo;
 pub use context::{BuiltContext, ContextBuilder};
 pub use messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
-    EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest, ResolveAck,
-    ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
+    DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,
+    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
 };
 pub use recovery::{RecoveredSession, recover};
 pub use state::{ActiveTurn, QueuedTurn, SessionState};

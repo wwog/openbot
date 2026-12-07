@@ -4,12 +4,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use openbot_a2a::{AgentCard, MemoryTaskStore};
 use openbot_actors::agent::StaticProviderResolver;
+use openbot_actors::bot::{BotActorConfig, BotBus};
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
-use openbot_core::{AgentId, ApprovalPolicy, ModelRef, PromptPlan, SessionId, ToolPolicy};
+use openbot_actors::supervisor::SupervisorBots;
+use openbot_core::{
+    AgentId, ApprovalPolicy, BotId, BotSpec, ModelRef, PromptPlan, SessionId, ToolPolicy,
+};
+use openbot_memory::MemoryStoreMemory;
+use openbot_server::A2aConfig;
 use openbot_server::compose_with;
-use openbot_store::{MemorySessionLog, MemorySessionRecordStore, SessionLog, SessionRecordStore};
+use openbot_store::{
+    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
+    SessionLog, SessionRecordStore,
+};
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
     response_with_tool_calls,
@@ -21,6 +31,7 @@ use tokio::task::JoinHandle;
 struct TestServer {
     addr: SocketAddr,
     bus: EventBus,
+    bot_bus: BotBus,
     model: Arc<FakeModelProvider>,
     handle: JoinHandle<()>,
 }
@@ -60,6 +71,26 @@ async fn start(
     tools
         .register(Arc::new(ApplyPatchTool::new()))
         .expect("patch");
+    let bot_bus = BotBus::default();
+    let agent_ref = spec.agent_ref();
+    let bots = SupervisorBots {
+        bus: bot_bus.clone(),
+        bindings: Arc::new(MemoryBindingStore::new()),
+        conversations: Arc::new(MemoryConversationStore::new()),
+        memory: Arc::new(MemoryStoreMemory::new()),
+        config: BotActorConfig::default(),
+        specs: vec![BotSpec::new(
+            BotId::from_string("router"),
+            1,
+            ModelRef::new("fake", "fake-model"),
+            PromptPlan {
+                system: vec!["route".to_owned()],
+                project_instructions: None,
+            },
+            agent_ref,
+            cwd.clone(),
+        )],
+    };
     let bus = EventBus::default();
     let app = compose_with(
         spec,
@@ -77,6 +108,17 @@ async fn start(
             },
             ..SessionConfig::default()
         },
+        bots,
+        None,
+        A2aConfig {
+            tasks: Arc::new(MemoryTaskStore::new()),
+            card: AgentCard::new(
+                "OpenBot",
+                "OpenBot coding agent",
+                "http://127.0.0.1/a2a",
+                "0.1.0",
+            ),
+        },
     )
     .await
     .expect("compose");
@@ -90,6 +132,7 @@ async fn start(
     TestServer {
         addr,
         bus,
+        bot_bus,
         model,
         handle,
     }
@@ -369,4 +412,243 @@ async fn file_store_restart_restores_history_for_the_next_turn() {
         item,
         openbot_model::ModelItem::Assistant { content, .. } if content == "first answer"
     )));
+}
+
+fn bot_emit(decision: Value) -> FakeExchange {
+    FakeExchange::completed(response_with_tool_calls(vec![
+        openbot_model::ModelToolCall {
+            id: "call_bot".to_owned(),
+            name: openbot_actors::bot::context::DECISION_TOOL.to_owned(),
+            arguments: decision.to_string(),
+        },
+    ]))
+}
+
+#[tokio::test]
+async fn bot_http_entry_routes_through_server_composition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        vec![
+            bot_emit(json!({"action":"ensure_session","text":"server bot task"})),
+            FakeExchange::completed(response_with_text("server session answer")),
+        ],
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let mut bot_rx = server.bot_bus.subscribe();
+    let response = client
+        .post(url(&server, "/api/bots/conv_server/messages"))
+        .json(&json!({ "text": "please inspect the repo" }))
+        .send()
+        .await
+        .expect("bot message");
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    let dispatched = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let openbot_actors::bot::BotEvent::Dispatched { session_id, .. } =
+                bot_rx.recv().await.expect("bot event")
+            {
+                return session_id;
+            }
+        }
+    })
+    .await
+    .expect("bot dispatch timeout");
+    let response = client
+        .get(url(&server, "/api/bots/conv_server/messages?limit=10"))
+        .send()
+        .await
+        .expect("messages");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let messages: Vec<Value> = response.json().await.expect("json");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["text"] == "please inspect the repo")
+    );
+    assert!(messages.iter().any(|message| {
+        message["role"] == "bot"
+            && message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(&dispatched.to_string()))
+    }));
+}
+
+#[tokio::test]
+async fn a2a_http_card_send_get_and_idempotency() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        vec![FakeExchange::completed(response_with_text(
+            "a2a server answer",
+        ))],
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let card: Value = client
+        .get(url(&server, "/.well-known/agent-card.json"))
+        .send()
+        .await
+        .expect("card")
+        .json()
+        .await
+        .expect("card json");
+    assert_eq!(card["name"], "OpenBot");
+    assert_eq!(card["protocolVersion"], "1.0");
+
+    let send = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "role": "user",
+                "parts": [{"kind": "text", "text": "hello a2a server"}],
+                "messageId": "msg_a2a_server"
+            }
+        }
+    });
+    let first: Value = client
+        .post(url(&server, "/a2a"))
+        .json(&send)
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("send json");
+    let task_id = first["result"]["id"].as_str().expect("task id").to_owned();
+    let second: Value = client
+        .post(url(&server, "/a2a"))
+        .json(&send)
+        .send()
+        .await
+        .expect("send again")
+        .json()
+        .await
+        .expect("send json");
+    assert_eq!(second["result"]["id"], task_id);
+
+    let mut completed = None;
+    for _ in 0..500 {
+        let get = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "GetTask",
+            "params": {"id": task_id}
+        });
+        let response: Value = client
+            .post(url(&server, "/a2a"))
+            .json(&get)
+            .send()
+            .await
+            .expect("get")
+            .json()
+            .await
+            .expect("get json");
+        if response["result"]["status"]["state"] == "completed" {
+            completed = Some(response);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let completed = completed.expect("task must complete");
+    assert_eq!(
+        completed["result"]["artifacts"][0]["parts"][0]["text"],
+        "a2a server answer"
+    );
+}
+
+#[tokio::test]
+async fn a2a_streaming_over_http_and_last_event_id_reconnect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        vec![FakeExchange::completed(response_with_text(
+            "a2a streamed answer",
+        ))],
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let response = client
+        .post(url(&server, "/a2a"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "stream",
+            "method": "SendStreamingMessage",
+            "params": {
+                "message": {
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": "stream it"}],
+                    "messageId": "msg_a2a_stream"
+                }
+            }
+        }))
+        .send()
+        .await
+        .expect("stream");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(content_type.contains("text/event-stream"), "{content_type}");
+    let raw = read_sse_until(response, "\"state\":\"completed\"").await;
+    assert!(raw.contains("\"artifacts\""), "{raw}");
+    let task_id = find_between(&raw, "\"taskId\":\"", "\"").expect("task id");
+    let last_id = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("id: "))
+        .filter_map(|value| value.trim().parse::<u64>().ok())
+        .next_back()
+        .expect("last event id");
+    let response = client
+        .post(url(&server, "/a2a"))
+        .header("last-event-id", last_id.to_string())
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "resume",
+            "method": "SubscribeToTask",
+            "params": {"id": task_id}
+        }))
+        .send()
+        .await
+        .expect("resume");
+    let resumed = read_sse_until(response, "\"state\":\"completed\"").await;
+    assert!(resumed.contains("a2a streamed answer"), "{resumed}");
+}
+
+async fn read_sse_until(response: reqwest::Response, needle: &str) -> String {
+    let mut stream = response.bytes_stream();
+    let mut raw = String::new();
+    let future = async {
+        while let Some(chunk) = stream.next().await {
+            raw.push_str(&String::from_utf8_lossy(&chunk.expect("chunk")));
+            if raw.contains(needle) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .expect("sse timeout");
+    raw
+}
+
+fn find_between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let start = text.find(start)? + start.len();
+    let rest = &text[start..];
+    let end = rest.find(end)?;
+    Some(&rest[..end])
 }

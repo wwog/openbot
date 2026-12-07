@@ -5,11 +5,17 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use kameo::actor::Spawn;
+use openbot_actors::bot::{BotActorConfig, BotBus, BotEvent};
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::SessionConfig;
-use openbot_actors::supervisor::{SupervisorActor, SupervisorInit};
-use openbot_core::{AgentId, ApprovalPolicy, ModelRef, PromptPlan, SessionId, ToolPolicy};
-use openbot_store::{MemorySessionLog, MemorySessionRecordStore};
+use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
+use openbot_core::{
+    AgentId, ApprovalPolicy, BotId, BotSpec, ModelRef, PromptPlan, SessionId, ToolPolicy,
+};
+use openbot_memory::MemoryStoreMemory;
+use openbot_store::{
+    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
+};
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
     response_with_tool_calls,
@@ -19,16 +25,25 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
-use crate::state::GatewayState;
+use crate::state::{BotGateway, GatewayState};
 
 struct App {
     _dir: tempfile::TempDir,
     router: Router,
     bus: EventBus,
     model: Arc<FakeModelProvider>,
+    bot_bus: BotBus,
 }
 
 async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
+    app_with_token(exchanges, approval, None).await
+}
+
+async fn app_with_token(
+    exchanges: Vec<FakeExchange>,
+    approval: ApprovalPolicy,
+    admin_token: Option<String>,
+) -> App {
     let dir = tempfile::tempdir().expect("tempdir");
     let model = Arc::new(FakeModelProvider::new(fake_capabilities(), exchanges));
     let mut providers = openbot_actors::agent::StaticProviderResolver::new();
@@ -48,6 +63,26 @@ async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
         approval,
     });
     let agent = spec.agent_ref();
+    let bot_bus = BotBus::default();
+    let bot_conversations = Arc::new(MemoryConversationStore::new());
+    let bots = SupervisorBots {
+        bus: bot_bus.clone(),
+        bindings: Arc::new(MemoryBindingStore::new()),
+        conversations: bot_conversations.clone(),
+        memory: Arc::new(MemoryStoreMemory::new()),
+        config: BotActorConfig::default(),
+        specs: vec![BotSpec::new(
+            BotId::from_string("router"),
+            1,
+            ModelRef::new("fake", "fake-model"),
+            PromptPlan {
+                system: vec!["route".to_owned()],
+                project_instructions: None,
+            },
+            agent.clone(),
+            dir.path().to_path_buf(),
+        )],
+    };
     let log = Arc::new(MemorySessionLog::new());
     let bus = EventBus::default();
     let supervisor = SupervisorActor::spawn(SupervisorInit {
@@ -63,6 +98,7 @@ async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
         },
         initial_agents: vec![spec],
         initial_records: Vec::new(),
+        bots,
     });
     let state = GatewayState::new(
         supervisor,
@@ -70,12 +106,19 @@ async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
         bus.clone(),
         agent,
         dir.path().to_path_buf(),
-    );
+    )
+    .with_bot(BotGateway {
+        bus: bot_bus.clone(),
+        default_bot_id: BotId::from_string("router"),
+        conversations: bot_conversations,
+    })
+    .with_admin_token(admin_token);
     App {
         _dir: dir,
         router: router(state),
         bus,
         model,
+        bot_bus,
     }
 }
 
@@ -291,4 +334,143 @@ async fn events_endpoint_replays_durable_frames() {
         text.contains("\"event\":\"session_created\""),
         "frame: {text}"
     );
+}
+
+fn bot_emit(decision: Value) -> FakeExchange {
+    FakeExchange::completed(response_with_tool_calls(vec![
+        openbot_model::ModelToolCall {
+            id: "call_bot".to_owned(),
+            name: openbot_actors::bot::context::DECISION_TOOL.to_owned(),
+            arguments: decision.to_string(),
+        },
+    ]))
+}
+
+#[tokio::test]
+async fn bot_http_ingests_and_streams_bot_events() {
+    let app = app(
+        vec![
+            bot_emit(json!({
+                "action": "ensure_session",
+                "text": "inspect the repo",
+                "remember": "用户正在检查仓库"
+            })),
+            FakeExchange::completed(response_with_text("session answer")),
+        ],
+        ApprovalPolicy::Never,
+    )
+    .await;
+    let mut rx = app.bot_bus.subscribe();
+    let sse_request = Request::builder()
+        .method(Method::GET)
+        .uri("/api/bots/conv_http/events")
+        .body(Body::empty())
+        .expect("request");
+    let sse_response = app.router.clone().oneshot(sse_request).await.expect("sse");
+    assert_eq!(sse_response.status(), StatusCode::OK);
+
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        "/api/bots/conv_http/messages",
+        Some(json!({ "text": "please inspect the repo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "accepted: {accepted}");
+    assert_eq!(accepted["queue_position"], 1);
+
+    let dispatched = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BotEvent::Dispatched { session_id, .. } = rx.recv().await.expect("event") {
+                return session_id;
+            }
+        }
+    })
+    .await
+    .expect("dispatch timeout");
+    assert!(dispatched.as_str().starts_with("sess_"));
+
+    let mut body = sse_response.into_body();
+    let mut raw = String::new();
+    let frame = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = body.frame().await.expect("frame").expect("data frame");
+            if let Ok(data) = frame.into_data() {
+                raw.push_str(&String::from_utf8_lossy(&data));
+                if raw.contains("\"type\":\"dispatched\"") {
+                    return raw;
+                }
+            }
+        }
+    })
+    .await
+    .expect("sse frame timeout");
+    assert!(frame.contains("event: bot"), "frame: {frame}");
+
+    let (status, messages) = call(
+        &app,
+        Method::GET,
+        "/api/bots/conv_http/messages?limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let messages = messages.as_array().expect("messages");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["text"] == "please inspect the repo")
+    );
+    assert!(messages.iter().any(|message| {
+        message["role"] == "bot"
+            && message["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("已交给会话"))
+    }));
+}
+
+#[tokio::test]
+async fn bot_http_rejects_empty_message() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/bots/conv_http/messages",
+        Some(json!({ "text": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+}
+
+#[tokio::test]
+async fn admin_drain_requires_token_and_flips_readyz() {
+    let app = app_with_token(
+        Vec::new(),
+        ApprovalPolicy::Never,
+        Some("secret-token".to_owned()),
+    )
+    .await;
+    let (status, _) = call(&app, Method::GET, "/admin/status", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/status")
+        .header("authorization", "Bearer secret-token")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("status");
+    assert_eq!(response.status(), StatusCode::OK);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/admin/drain")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer secret-token")
+        .body(Body::from(r#"{"deadline_ms":0}"#))
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("drain");
+    assert_eq!(response.status(), StatusCode::OK);
+    let (status, body) = call(&app, Method::GET, "/readyz", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "unavailable");
 }

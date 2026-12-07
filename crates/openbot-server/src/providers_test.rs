@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use openbot_actors::agent::ProviderResolver;
 use openbot_core::ApprovalPolicy;
 use openbot_model::ModelProtocol;
 
@@ -26,6 +27,12 @@ fn config() -> ServerConfig {
         max_output_tokens: 128,
         turn_timeout_ms: 1_000,
         approval_timeout_ms: 500,
+        drain_timeout_ms: 1_000,
+        mock_mode: "echo".to_owned(),
+        admin_token: None,
+        node_id: "local".to_owned(),
+        remote_listen: None,
+        remote_lease_ms: 15_000,
     }
 }
 
@@ -66,4 +73,16 @@ fn missing_api_key_names_the_env_var_without_leaking_value() {
         ProviderError::MissingKey(name) => assert_eq!(name, "OPENBOT_TEST_MISSING_KEY_7C1"),
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[test]
+fn mock_provider_builds_without_api_key() {
+    let mut config = config();
+    config.model_provider = "mock".to_owned();
+    config.mock_mode = "hang".to_owned();
+    let (spec, resolver) = build_agent(&config).expect("mock agent");
+    spec.validate().expect("valid");
+    assert_eq!(spec.model.provider, "mock");
+    assert_eq!(spec.model.model, "mock-model");
+    assert!(resolver.resolve(&spec.model).is_ok());
 }

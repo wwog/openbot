@@ -31,6 +31,9 @@ pub struct SessionState {
     pub active: Option<ActiveTurn>,
     pub last_seq: u64,
     pub next_epoch: u64,
+    /// drain 已 flush 完成；Supervisor 据此返回 DrainAck。
+    pub drained: bool,
+    pub drain_flush_started: bool,
 }
 
 impl SessionState {
@@ -43,6 +46,8 @@ impl SessionState {
             active: None,
             last_seq,
             next_epoch: 1,
+            drained: false,
+            drain_flush_started: false,
         }
     }
 

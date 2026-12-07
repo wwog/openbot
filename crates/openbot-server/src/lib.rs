@@ -2,23 +2,31 @@
 //! 只在这里绑定具体实现；actors/gateway 不依赖 server。
 
 pub mod config;
+pub mod mock_provider;
 pub mod providers;
+pub mod supervisord;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
 use kameo::actor::{ActorRef, Spawn};
+use openbot_a2a::{A2aService, AgentCard, FileTaskStore, SharedTaskStore};
+use openbot_actors::bot::{BotActorConfig, BotBus};
 use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
-use openbot_actors::supervisor::{SupervisorActor, SupervisorInit};
-use openbot_core::{AgentRef, AgentSpec};
-use openbot_gateway::{GatewayState, router};
-use openbot_store::{FileSessionLog, FileSessionRecordStore, SessionLog, SessionRecordStore};
+use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
+use openbot_core::{AgentRef, AgentSpec, BotId};
+use openbot_gateway::{BotGateway, GatewayState, router};
+use openbot_memory::FileMemoryStore;
+use openbot_store::{
+    FileBindingStore, FileConversationStore, FileSessionLog, FileSessionRecordStore, SessionLog,
+    SessionRecordStore,
+};
 use openbot_tools::ToolRegistry;
 
 use crate::config::ServerConfig;
-use crate::providers::{ProviderError, build_agent, build_tools};
+use crate::providers::{ProviderError, build_agent, build_bot_spec, build_tools};
 
 /// 组装完成的服务器组件；bin 只需要 router。
 pub struct ServerApp {
@@ -27,6 +35,14 @@ pub struct ServerApp {
     pub bus: EventBus,
     pub log: Arc<dyn SessionLog>,
     pub default_agent: AgentRef,
+    pub bot_bus: BotBus,
+}
+
+/// A2A 组合参数；TaskStore 由组合根提供。
+#[derive(Clone)]
+pub struct A2aConfig {
+    pub tasks: SharedTaskStore,
+    pub card: AgentCard,
 }
 
 /// 组合错误；不包含密钥。
@@ -43,6 +59,7 @@ pub enum ServerError {
 /// 从 ServerConfig 构造完整应用（文件存储）。
 pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let (agent, providers) = build_agent(config)?;
+    let bot_spec = build_bot_spec(config, agent.agent_ref());
     let tools = build_tools(config)?;
     tokio::fs::create_dir_all(&config.data_dir)
         .await
@@ -50,6 +67,24 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     let log: Arc<dyn SessionLog> = Arc::new(FileSessionLog::new(&config.data_dir));
     let records: Arc<dyn SessionRecordStore> =
         Arc::new(FileSessionRecordStore::new(&config.data_dir));
+    let a2a = A2aConfig {
+        tasks: Arc::new(FileTaskStore::new(&config.data_dir)),
+        card: AgentCard::new(
+            "OpenBot",
+            "OpenBot coding agent",
+            format!("http://{}/a2a", config.bind),
+            env!("CARGO_PKG_VERSION"),
+        ),
+    };
+    let bot_bus = BotBus::default();
+    let bots = SupervisorBots {
+        bus: bot_bus.clone(),
+        bindings: Arc::new(FileBindingStore::new(&config.data_dir)),
+        conversations: Arc::new(FileConversationStore::new(&config.data_dir)),
+        memory: Arc::new(FileMemoryStore::new(&config.data_dir)),
+        config: BotActorConfig::default(),
+        specs: vec![bot_spec],
+    };
     compose_with(
         agent,
         Arc::new(providers),
@@ -59,6 +94,9 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         EventBus::default(),
         config.workspace.clone(),
         session_config(config),
+        bots,
+        config.admin_token.clone(),
+        a2a,
     )
     .await
 }
@@ -74,12 +112,22 @@ pub async fn compose_with(
     bus: EventBus,
     default_cwd: PathBuf,
     session: SessionConfig,
+    bots: SupervisorBots,
+    admin_token: Option<String>,
+    a2a: A2aConfig,
 ) -> Result<ServerApp, ServerError> {
     let initial_records = records
         .list()
         .await
         .map_err(|error| ServerError::Records(error.to_string()))?;
     let default_agent = agent.agent_ref();
+    let default_bot_id = bots
+        .specs
+        .first()
+        .map(|spec| spec.id.clone())
+        .unwrap_or_else(|| BotId::from_string("router"));
+    let bot_bus = bots.bus.clone();
+    let bot_conversations = bots.conversations.clone();
     let supervisor = SupervisorActor::spawn(SupervisorInit {
         log: log.clone(),
         records,
@@ -90,20 +138,38 @@ pub async fn compose_with(
         config: session,
         initial_agents: vec![agent],
         initial_records,
+        bots,
     });
+    let a2a_service = A2aService::new(
+        supervisor.clone(),
+        log.clone(),
+        bus.clone(),
+        a2a.tasks,
+        Arc::new(openbot_core::SystemClock),
+        default_agent.clone(),
+        default_cwd.clone(),
+        a2a.card,
+    );
     let state = GatewayState::new(
         supervisor.clone(),
         log.clone(),
         bus.clone(),
         default_agent.clone(),
         default_cwd,
-    );
+    )
+    .with_bot(BotGateway {
+        bus: bot_bus.clone(),
+        default_bot_id,
+        conversations: bot_conversations,
+    })
+    .with_admin_token(admin_token);
     Ok(ServerApp {
-        router: router(state),
+        router: router(state).merge(openbot_a2a::router(a2a_service)),
         supervisor,
         bus,
         log,
         default_agent,
+        bot_bus,
     })
 }
 

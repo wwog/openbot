@@ -5,10 +5,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kameo::actor::ActorRef;
+use openbot_actors::bot::BotBus;
 use openbot_actors::bus::EventBus;
 use openbot_actors::supervisor::SupervisorActor;
-use openbot_core::AgentRef;
-use openbot_store::SessionLog;
+use openbot_core::{AgentRef, BotId};
+use openbot_store::{ConversationStore, SessionLog};
+
+/// Bot 网关依赖；未配置时 Bot 路由返回 404。
+#[derive(Clone)]
+pub struct BotGateway {
+    pub bus: BotBus,
+    pub default_bot_id: BotId,
+    pub conversations: Arc<dyn ConversationStore>,
+}
 
 /// 网关状态；克隆成本低。
 #[derive(Clone)]
@@ -19,6 +28,9 @@ pub struct GatewayState {
     pub default_agent: AgentRef,
     pub default_cwd: PathBuf,
     pub max_message_chars: usize,
+    pub bot: Option<BotGateway>,
+    /// 设置后 /admin/* 需要 `Authorization: Bearer <token>`。
+    pub admin_token: Option<String>,
 }
 
 impl GatewayState {
@@ -37,6 +49,26 @@ impl GatewayState {
             default_agent,
             default_cwd,
             max_message_chars: 200_000,
+            bot: None,
+            admin_token: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_admin_token(mut self, token: Option<String>) -> Self {
+        self.admin_token = token;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bot(mut self, bot: BotGateway) -> Self {
+        self.bot = Some(bot);
+        self
+    }
+
+    pub fn bot(&self) -> Result<&BotGateway, crate::error::ApiError> {
+        self.bot
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::not_found("Bot 网关未配置"))
     }
 }

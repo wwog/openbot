@@ -84,7 +84,13 @@ id_type!(CommandId, "cmd");
 id_type!(ClientMsgId, "cmsg");
 id_type!(NodeId, "node");
 id_type!(BotId, "bot");
+id_type!(
+    /// Bot 的会话线程 id；只用于 Bot 路由上下文，不是 Session 身份。
+    ConversationId,
+    "conv"
+);
 id_type!(ArtifactId, "art");
+id_type!(MemoryId, "mem");
 
 /// Session 固定的 Agent 版本引用。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

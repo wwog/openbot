@@ -9,8 +9,8 @@ use kameo::actor::{Actor, ActorRef, WeakActorRef};
 use kameo::error::ActorStopReason;
 use kameo::message::{Context, Message};
 use openbot_core::{
-    ApprovalId, Clock, EventPayload, SessionId, SessionSpec, SessionStatus, TraceId, Turn,
-    TurnBudget, TurnId, TurnKind, TurnOutcome,
+    ApprovalId, CancelReason, Clock, EventPayload, SessionId, SessionSpec, SessionStatus, TraceId,
+    Turn, TurnBudget, TurnId, TurnKind, TurnOutcome,
 };
 use openbot_store::SessionLog;
 use tokio::sync::mpsc::unbounded_channel;
@@ -72,6 +72,38 @@ pub struct WorkerPanicked {
 /// 审批超时定时器回报。
 pub struct ApprovalTimedOut {
     pub approval_id: ApprovalId,
+}
+
+/// drain deadline：active 仍未结束则取消。
+pub struct DrainDeadline;
+
+/// writer flush 完成。
+pub struct DrainFlushed;
+
+impl Message<DrainDeadline> for SessionActor {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        _msg: DrainDeadline,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.state.status == SessionStatus::Draining && self.state.active.is_some() {
+            self.cancel_active(CancelReason::Shutdown, false);
+        }
+    }
+}
+
+impl Message<DrainFlushed> for SessionActor {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        _msg: DrainFlushed,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.state.drained = true;
+    }
 }
 
 /// Session 的 actor 状态。

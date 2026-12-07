@@ -7,6 +7,7 @@ use std::sync::Arc;
 use openbot_core::{Clock, EventEnvelope, EventPayload, SessionId, TraceId, TurnId};
 use openbot_store::SessionLog;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
 use crate::bus::EventBus;
 
@@ -72,6 +73,13 @@ impl WriterHandle {
                 .is_ok()
     }
 
+    /// 等待此前所有事件落盘；用于 drain。返回 None 表示 writer 已停止。
+    pub fn flush(&self) -> Option<oneshot::Receiver<Result<(), String>>> {
+        let (ack, rx) = oneshot::channel();
+        self.tx.send(WriterCommand::Flush { ack }).ok()?;
+        Some(rx)
+    }
+
     /// writer 处理完此前所有事件后退出；用于 Archive。
     pub fn shutdown(&self) -> bool {
         self.tx.send(WriterCommand::Shutdown).is_ok()
@@ -87,6 +95,9 @@ enum WriterCommand {
     Append {
         drafts: Vec<EventDraft>,
         wake_turns: Vec<TurnId>,
+    },
+    Flush {
+        ack: oneshot::Sender<Result<(), String>>,
     },
     Shutdown,
 }
@@ -117,6 +128,7 @@ async fn run_writer(
     while let Some(first) = rx.recv().await {
         let mut drafts = Vec::new();
         let mut wake_turns = Vec::new();
+        let mut flushes = Vec::new();
         let mut shutdown = false;
         match first {
             WriterCommand::Append {
@@ -126,6 +138,7 @@ async fn run_writer(
                 drafts.append(&mut first_drafts);
                 wake_turns.append(&mut first_turns);
             }
+            WriterCommand::Flush { ack } => flushes.push(ack),
             WriterCommand::Shutdown => shutdown = true,
         }
 
@@ -139,6 +152,10 @@ async fn run_writer(
                 }) => {
                     drafts.append(&mut next);
                     wake_turns.append(&mut turns);
+                    drained += 1;
+                }
+                Ok(WriterCommand::Flush { ack }) => {
+                    flushes.push(ack);
                     drained += 1;
                 }
                 Ok(WriterCommand::Shutdown) => {
@@ -159,9 +176,13 @@ async fn run_writer(
                 })
                 .collect::<Vec<_>>();
             if let Err(error) = log.append(&session, &envelopes).await {
+                let message = error.to_string();
                 let _ = notices.send(WriterNotice::Failed {
-                    message: error.to_string(),
+                    message: message.clone(),
                 });
+                for ack in flushes {
+                    let _ = ack.send(Err(message.clone()));
+                }
                 return;
             }
             for envelope in &envelopes {
@@ -172,6 +193,9 @@ async fn run_writer(
                 seq: last_seq,
                 turns: wake_turns,
             });
+        }
+        for ack in flushes {
+            let _ = ack.send(Ok(()));
         }
         if shutdown {
             return;

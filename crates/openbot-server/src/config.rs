@@ -29,6 +29,16 @@ pub struct ServerConfig {
     pub max_output_tokens: u32,
     pub turn_timeout_ms: u64,
     pub approval_timeout_ms: u64,
+    pub drain_timeout_ms: u64,
+    /// mock provider 的行为；仅 `OPENBOT_MODEL_PROVIDER=mock` 时使用。
+    pub mock_mode: String,
+    /// 可选 admin token；设置后 /admin/* 需要 Bearer。
+    pub admin_token: Option<String>,
+    /// kameo remote 的节点 id；注册名 `node/{node_id}`。
+    pub node_id: String,
+    /// 可选 kameo remote listen multiaddr；未设置则不起 remote swarm。
+    pub remote_listen: Option<String>,
+    pub remote_lease_ms: u64,
 }
 
 /// 配置错误；不包含密钥。
@@ -93,6 +103,16 @@ impl ServerConfig {
             max_output_tokens: env_u32("OPENBOT_MAX_TOKENS", 8_192)?,
             turn_timeout_ms: env_u64("OPENBOT_TURN_TIMEOUT_MS", 30 * 60 * 1000)?,
             approval_timeout_ms: env_u64("OPENBOT_APPROVAL_TIMEOUT_MS", 5 * 60 * 1000)?,
+            drain_timeout_ms: env_u64("OPENBOT_DRAIN_TIMEOUT_MS", 5_000)?,
+            mock_mode: env_or("OPENBOT_MOCK_MODE", "echo"),
+            admin_token: std::env::var("OPENBOT_ADMIN_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty()),
+            node_id: env_or("OPENBOT_NODE_ID", "local"),
+            remote_listen: std::env::var("OPENBOT_REMOTE_LISTEN")
+                .ok()
+                .filter(|addr| !addr.trim().is_empty()),
+            remote_lease_ms: env_u64("OPENBOT_REMOTE_LEASE_MS", 15_000)?,
         })
     }
 }

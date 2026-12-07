@@ -11,8 +11,8 @@ use super::actor::{SessionActor, approval_info, new_turn, terminal_payload};
 use super::approvals::ApprovalInfo;
 use super::messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
-    EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest, ResolveAck,
-    ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
+    DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,
+    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
 };
 use super::state::QueuedTurn;
 use super::writer::EventDraft;
@@ -197,7 +197,20 @@ impl Message<QueryRequest> for SessionActor {
             }),
             pending_approvals: self.approvals.pending(),
             last_seq: self.state.last_seq,
+            drained: self.state.drained,
         }
+    }
+}
+
+impl Message<DrainRequest> for SessionActor {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        msg: DrainRequest,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.begin_drain(msg.deadline_ms);
     }
 }
 

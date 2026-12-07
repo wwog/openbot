@@ -192,3 +192,22 @@ async fn shutdown_is_ordered_after_pending_appends() {
     assert!(writer.is_closed());
     assert_eq!(log.read_all(&session()).await.expect("read").len(), 1);
 }
+
+#[tokio::test]
+async fn flush_ack_waits_for_persisted_batch() {
+    let log = Arc::new(MemorySessionLog::new());
+    let (notice_tx, mut notice_rx) = unbounded_channel();
+    let writer = spawn_writer(
+        session(),
+        0,
+        log.clone(),
+        EventBus::new(16),
+        Arc::new(SystemClock),
+        notice_tx,
+    );
+    writer.append(vec![draft()], Vec::new());
+    let flush = writer.flush().expect("flush receiver");
+    assert!(flush.await.expect("flush ack").is_ok());
+    let _ = notice_rx.recv().await.expect("commit notice");
+    assert_eq!(log.read_all(&session()).await.expect("read").len(), 1);
+}

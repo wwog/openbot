@@ -152,9 +152,13 @@ impl SessionActor {
             )],
             Vec::new(),
         );
-        self.state.status = SessionStatus::Idle;
-        if start_next {
-            self.start_next_turn();
+        if self.state.status == SessionStatus::Draining {
+            self.start_drain_flush();
+        } else {
+            self.state.status = SessionStatus::Idle;
+            if start_next {
+                self.start_next_turn();
+            }
         }
         Some(turn_id)
     }
@@ -210,7 +214,71 @@ impl SessionActor {
             )],
             Vec::new(),
         );
-        self.state.status = SessionStatus::Idle;
-        self.start_next_turn();
+        if self.state.status == SessionStatus::Draining {
+            self.start_drain_flush();
+        } else {
+            self.state.status = SessionStatus::Idle;
+            self.start_next_turn();
+        }
+    }
+
+    /// 开始 drain：拒绝新输入、清空队列、active 继续到 deadline，然后 flush。
+    pub(crate) fn begin_drain(&mut self, deadline_ms: u64) {
+        if self.state.status == SessionStatus::Archived {
+            self.state.drained = true;
+            return;
+        }
+        if self.state.status == SessionStatus::Draining && self.state.drained {
+            return;
+        }
+        self.state.status = SessionStatus::Draining;
+        self.cancel_all_queued();
+        if self.state.active.is_none() {
+            self.start_drain_flush();
+        }
+        let actor = self.self_ref.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(deadline_ms)).await;
+            let _ = actor.tell(super::actor::DrainDeadline).await;
+        });
+    }
+
+    fn cancel_all_queued(&mut self) {
+        while let Some(queued) = self.state.queue.pop_front() {
+            let mut turn = queued.turn;
+            let outcome = TurnOutcome::Cancelled {
+                reason: CancelReason::Shutdown,
+                usage: turn.usage().clone(),
+            };
+            let _ = turn.apply(TurnEvent::Finish {
+                outcome: outcome.clone(),
+            });
+            self.writer.append(
+                vec![EventDraft::new(
+                    terminal_payload(&outcome, String::new()),
+                    Some(turn.id().clone()),
+                    turn.trace_id().clone(),
+                )],
+                Vec::new(),
+            );
+        }
+    }
+
+    fn start_drain_flush(&mut self) {
+        if self.state.drained || self.state.drain_flush_started {
+            return;
+        }
+        self.state.drain_flush_started = true;
+        let Some(receiver) = self.writer.flush() else {
+            self.state.drained = true;
+            return;
+        };
+        let actor = self.self_ref.clone();
+        tokio::spawn(async move {
+            if let Ok(Err(error)) = receiver.await {
+                tracing::error!(%error, "session drain flush failed");
+            }
+            let _ = actor.tell(super::actor::DrainFlushed).await;
+        });
     }
 }

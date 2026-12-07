@@ -6,6 +6,7 @@
 //! 该 crate 同样只含数据类型，不引入 HTTP/IO。
 
 pub mod approval;
+pub mod bot;
 pub mod clock;
 pub mod event;
 pub mod ids;
@@ -14,14 +15,15 @@ pub mod spec;
 pub mod turn;
 
 pub use approval::{ApprovalDecision, ApprovalPolicy, RiskLevel};
+pub use bot::{BotDecision, BotDecisionAction, BotSpec, BotSpecError};
 pub use clock::{Clock, SystemClock};
 pub use event::{
     EVENT_SCHEMA_VERSION, EphemeralEvent, EventEnvelope, EventKind, EventPayload, EventSchemaError,
     SessionStreamEvent,
 };
 pub use ids::{
-    AgentId, AgentRef, ApprovalId, ArtifactId, BotId, ClientMsgId, CommandId, NodeId, SessionId,
-    TraceId, TurnId,
+    AgentId, AgentRef, ApprovalId, ArtifactId, BotId, ClientMsgId, CommandId, ConversationId,
+    MemoryId, NodeId, SessionId, TraceId, TurnId,
 };
 pub use outcome::{
     CancelReason, IncompleteReason, TurnError, TurnErrorKind, TurnOutcome, TurnUsage,

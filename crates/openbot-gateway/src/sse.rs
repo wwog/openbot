@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
+use openbot_actors::bot::{BotBus, BotEvent};
 use openbot_actors::bus::EventBus;
-use openbot_core::{EventEnvelope, SessionId, SessionStreamEvent, TurnState};
+use openbot_core::{ConversationId, EventEnvelope, SessionId, SessionStreamEvent, TurnState};
 use openbot_store::SessionLog;
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -48,6 +49,51 @@ pub async fn session_stream(
         next_live,
     );
     Ok(Box::pin(replay_stream.chain(live)))
+}
+
+/// Bot 事件流：只转发同一 conversation 的 BotEvent，无回放。
+#[must_use]
+pub fn bot_stream(bus: BotBus, conversation: ConversationId) -> EventStream {
+    let live = stream::unfold(
+        BotLive {
+            rx: bus.subscribe(),
+            conversation,
+            done: false,
+        },
+        next_bot,
+    );
+    Box::pin(live)
+}
+
+struct BotLive {
+    rx: broadcast::Receiver<BotEvent>,
+    conversation: ConversationId,
+    done: bool,
+}
+
+async fn next_bot(mut state: BotLive) -> Option<(Result<Event, Infallible>, BotLive)> {
+    if state.done {
+        return None;
+    }
+    loop {
+        match state.rx.recv().await {
+            Ok(event) if event.conversation() == &state.conversation => {
+                return Some((
+                    Ok(Event::default().event("bot").data(encode(&event))),
+                    state,
+                ));
+            }
+            Ok(_) => continue,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                let event = Event::default()
+                    .event("lagged")
+                    .data(json!({ "skipped": skipped }).to_string());
+                state.done = true;
+                return Some((Ok(event), state));
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 struct LiveState {

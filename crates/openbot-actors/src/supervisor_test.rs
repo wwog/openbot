@@ -3,16 +3,22 @@ use std::time::Duration;
 
 use kameo::actor::{ActorRef, Spawn};
 use openbot_core::{
-    AgentId, ApprovalPolicy, ClientMsgId, EventKind, EventPayload, ModelRef, PromptPlan,
-    SessionRecord, SessionStatus, ToolPolicy,
+    AgentId, ApprovalPolicy, BotId, BotSpec, ClientMsgId, ConversationId, EventKind, EventPayload,
+    ModelRef, PromptPlan, SessionRecord, SessionStatus, ToolPolicy,
 };
-use openbot_store::{MemorySessionLog, MemorySessionRecordStore, SessionRecordStore};
+use openbot_memory::MemoryStoreMemory;
+use openbot_store::{
+    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
+    SessionRecordStore,
+};
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
+    response_with_tool_calls,
 };
 use openbot_tools::ToolRegistry;
 
 use super::*;
+use crate::bot::{BotActorConfig, BotBus, BotEvent, Ingest};
 use crate::session::{EnqueueTurn, QueryRequest, WorkerConfig};
 
 struct Fixture {
@@ -23,17 +29,20 @@ struct Fixture {
     records: Arc<MemorySessionRecordStore>,
     model: Arc<FakeModelProvider>,
     agent: AgentRef,
+    bot_bus: BotBus,
 }
 
 async fn fixture(exchanges: Vec<FakeExchange>) -> Fixture {
-    fixture_with(exchanges, Vec::new(), Vec::new()).await
+    fixture_with(exchanges, Vec::new(), Vec::new(), SupervisorBots::default()).await
 }
 
 async fn fixture_with(
     exchanges: Vec<FakeExchange>,
     initial_records: Vec<SessionRecord>,
     seed: Vec<openbot_core::EventEnvelope>,
+    bots: SupervisorBots,
 ) -> Fixture {
+    let bot_bus = bots.bus.clone();
     let dir = tempfile::tempdir().expect("tempdir");
     let model = Arc::new(FakeModelProvider::new(fake_capabilities(), exchanges));
     let mut providers = crate::agent::StaticProviderResolver::new();
@@ -77,6 +86,7 @@ async fn fixture_with(
         },
         initial_agents: vec![spec],
         initial_records,
+        bots,
     });
     Fixture {
         _dir: dir,
@@ -86,6 +96,7 @@ async fn fixture_with(
         records,
         model,
         agent,
+        bot_bus,
     }
 }
 
@@ -319,7 +330,7 @@ async fn startup_restores_unfinished_session_and_writes_interrupted() {
         status: SessionStatus::Active,
         created_at_ms: 1,
     };
-    let fixture = fixture_with(Vec::new(), vec![record], seed).await;
+    let fixture = fixture_with(Vec::new(), vec![record], seed, SupervisorBots::default()).await;
 
     let mut restored = None;
     for _ in 0..200 {
@@ -353,4 +364,178 @@ async fn startup_restores_unfinished_session_and_writes_interrupted() {
     let actor = handle(&fixture, &session_id).await;
     let snapshot = actor.ask(QueryRequest).await.expect("query");
     assert_eq!(snapshot.status, SessionStatus::Idle);
+}
+
+fn bot_emit(decision: serde_json::Value) -> FakeExchange {
+    FakeExchange::completed(response_with_tool_calls(vec![
+        openbot_model::ModelToolCall {
+            id: "call_bot".to_owned(),
+            name: crate::bot::context::DECISION_TOOL.to_owned(),
+            arguments: decision.to_string(),
+        },
+    ]))
+}
+
+#[tokio::test]
+async fn bot_ensure_session_dispatches_through_supervisor() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let agents = openbot_core::AgentSpec::new(
+        AgentId::from_string("coder"),
+        1,
+        ModelRef::new("fake", "fake-model"),
+        PromptPlan {
+            system: vec!["be precise".to_owned()],
+            project_instructions: None,
+        },
+    );
+    let bot_spec = BotSpec::new(
+        BotId::from_string("router"),
+        1,
+        ModelRef::new("fake", "fake-model"),
+        PromptPlan {
+            system: vec!["route".to_owned()],
+            project_instructions: None,
+        },
+        agents.agent_ref(),
+        dir.path().to_path_buf(),
+    );
+    let bot_bus = BotBus::default();
+    let bots = SupervisorBots {
+        bus: bot_bus.clone(),
+        bindings: Arc::new(MemoryBindingStore::new()),
+        conversations: Arc::new(MemoryConversationStore::new()),
+        memory: Arc::new(MemoryStoreMemory::new()),
+        config: BotActorConfig::default(),
+        specs: vec![bot_spec],
+    };
+    let fixture = fixture_with(
+        vec![
+            bot_emit(serde_json::json!({
+                "action": "ensure_session",
+                "text": "inspect the repo"
+            })),
+            FakeExchange::completed(response_with_text("session answer")),
+        ],
+        Vec::new(),
+        Vec::new(),
+        bots,
+    )
+    .await;
+    let mut bot_rx = fixture.bot_bus.subscribe();
+    let mut session_rx = fixture.bus.subscribe();
+    let bot = fixture
+        .supervisor
+        .ask(EnsureBot {
+            bot_id: BotId::from_string("router"),
+            conversation: ConversationId::from_string("conv_sup"),
+        })
+        .await
+        .expect("ensure bot")
+        .result
+        .expect("bot handle");
+    bot.ask(Ingest::text("please inspect the repo"))
+        .await
+        .expect("ingest")
+        .result
+        .expect("accepted");
+    let dispatches = {
+        let future = async {
+            loop {
+                let event = bot_rx.recv().await.expect("bot event");
+                if let event @ BotEvent::Dispatched { .. } = event {
+                    return event;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .expect("dispatch timeout")
+    };
+    let BotEvent::Dispatched { session_id, .. } = dispatches else {
+        panic!("expected dispatched");
+    };
+    let terminal = collect_terminal(&mut session_rx, &session_id).await;
+    let openbot_core::EventPayload::TurnCompleted { final_text, .. } =
+        &terminal.last().expect("terminal").payload
+    else {
+        panic!("expected completed");
+    };
+    assert_eq!(final_text, "session answer");
+    assert_eq!(fixture.model.requests().len(), 2);
+    let sessions = fixture
+        .supervisor
+        .ask(ListSessions)
+        .await
+        .expect("list sessions");
+    assert!(
+        sessions
+            .iter()
+            .any(|session| session.session_id == session_id)
+    );
+}
+
+#[tokio::test]
+async fn drain_cancels_active_turn_flushes_and_rejects_new_work() {
+    let fixture = fixture(vec![FakeExchange::Hang]).await;
+    let info = ensure(&fixture, "drain-key").await;
+    let actor = handle(&fixture, &info.session_id).await;
+    let mut rx = fixture.bus.subscribe();
+    let accepted = actor
+        .ask(EnqueueTurn::text("hang", ClientMsgId::generate()))
+        .await
+        .expect("enqueue")
+        .result
+        .expect("accepted");
+    loop {
+        if let openbot_core::SessionStreamEvent::Durable { event } = rx.recv().await.expect("event")
+            && event.turn_id.as_ref() == Some(&accepted.turn_id)
+            && event.kind == openbot_core::EventKind::TurnStarted
+        {
+            break;
+        }
+    }
+    let queued = actor
+        .ask(EnqueueTurn::text("queued", ClientMsgId::generate()))
+        .await
+        .expect("enqueue queued")
+        .result
+        .expect("accepted queued");
+    let ack = fixture
+        .supervisor
+        .ask(Drain { deadline_ms: 50 })
+        .await
+        .expect("drain");
+    assert_eq!(ack.sessions, 1);
+    assert!(ack.timed_out.is_empty(), "timed out: {:?}", ack.timed_out);
+
+    let snapshot = actor.ask(QueryRequest).await.expect("query");
+    assert_eq!(snapshot.status, SessionStatus::Draining);
+    assert!(snapshot.drained);
+    assert!(snapshot.active_turn.is_none());
+    let events = fixture.log.read_all(&info.session_id).await.expect("log");
+    let terminal_turns = events
+        .iter()
+        .filter(|event| event.payload.is_terminal() && event.turn_id.is_some())
+        .map(|event| event.turn_id.clone().expect("turn"))
+        .collect::<Vec<_>>();
+    assert!(terminal_turns.contains(&accepted.turn_id));
+    assert!(terminal_turns.contains(&queued.turn_id));
+    let rejected = actor
+        .ask(EnqueueTurn::text("after drain", ClientMsgId::generate()))
+        .await
+        .expect("ask")
+        .result;
+    assert!(rejected.is_err(), "draining session must reject new input");
+    let ensure_after = fixture
+        .supervisor
+        .ask(EnsureSession {
+            spec: SessionSpec::new(fixture.agent.clone(), fixture._dir.path().to_path_buf())
+                .with_client_key("after-drain"),
+        })
+        .await
+        .expect("ensure");
+    assert!(
+        ensure_after.result.is_err(),
+        "supervisor must reject new sessions"
+    );
 }

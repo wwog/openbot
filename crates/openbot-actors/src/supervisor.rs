@@ -5,21 +5,31 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use kameo::actor::{Actor, ActorRef, Spawn};
 use kameo::message::{Context, Message};
 use kameo::reply::{DelegatedReply, ReplySender};
 use openbot_core::{
-    AgentRef, AgentSpec, Clock, SessionId, SessionRecord, SessionSpec, SessionStatus,
+    AgentRef, AgentSpec, BotId, BotSpec, BotSpecError, CancelReason, Clock, ConversationId,
+    SessionId, SessionRecord, SessionSpec, SessionStatus,
 };
-use openbot_store::{LogError, RecordError, SessionLog, SessionRecordStore};
+use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
+use openbot_store::{
+    BindingStore, ConversationStore, LogError, MemoryBindingStore, MemoryConversationStore,
+    RecordError, SessionLog, SessionRecordStore,
+};
 use openbot_tools::ToolRegistry;
 
 use crate::agent::{
     AgentActor, AgentCatalog, AgentError, ProviderResolver, ResolvedAgent, spawn_agent_actor,
 };
+use crate::bot::{
+    BotActor, BotActorConfig, BotBus, BotInit, BotServiceError, BotServices, BotSession,
+};
 use crate::bus::EventBus;
 use crate::session::{
-    ArchiveRequest, RecoveredSession, SessionActor, SessionConfig, SessionInit, recover,
+    ArchiveRequest, CancelRequest, DrainRequest, QueryRequest, RecoveredSession, SessionActor,
+    SessionConfig, SessionInit, recover,
 };
 
 /// Supervisor 启动依赖；组合根提供具体实现。
@@ -35,6 +45,32 @@ pub struct SupervisorInit {
     pub initial_agents: Vec<AgentSpec>,
     /// 目录记录；非 Archived 的 session 会在启动时恢复。
     pub initial_records: Vec<SessionRecord>,
+    /// Bot 控制面依赖与初始 BotSpec。
+    pub bots: SupervisorBots,
+}
+
+/// Bot 控制面依赖；默认内存实现，组合根可换文件实现。
+#[derive(Clone)]
+pub struct SupervisorBots {
+    pub bus: BotBus,
+    pub bindings: Arc<dyn BindingStore>,
+    pub conversations: Arc<dyn ConversationStore>,
+    pub memory: SharedMemoryStore,
+    pub config: BotActorConfig,
+    pub specs: Vec<BotSpec>,
+}
+
+impl Default for SupervisorBots {
+    fn default() -> Self {
+        Self {
+            bus: BotBus::default(),
+            bindings: Arc::new(MemoryBindingStore::new()),
+            conversations: Arc::new(MemoryConversationStore::new()),
+            memory: Arc::new(MemoryStoreMemory::new()),
+            config: BotActorConfig::default(),
+            specs: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -71,6 +107,10 @@ pub enum SupervisorError {
     Draining,
     #[error("session {0} not found")]
     SessionNotFound(SessionId),
+    #[error("invalid bot spec: {0}")]
+    Bot(BotSpecError),
+    #[error("bot {0} is not registered")]
+    BotNotRegistered(BotId),
     #[error("internal supervisor error: {0}")]
     Internal(String),
 }
@@ -91,6 +131,25 @@ impl From<LogError> for SupervisorError {
 #[derive(Clone, Debug)]
 pub struct RegisterAgent {
     pub spec: AgentSpec,
+}
+
+/// 注册 BotSpec；同版本同内容幂等。
+#[derive(Clone, Debug)]
+pub struct RegisterBot {
+    pub spec: BotSpec,
+}
+
+/// 取得/创建某 conversation 的 BotActor。
+#[derive(Clone, Debug)]
+pub struct EnsureBot {
+    pub bot_id: BotId,
+    pub conversation: ConversationId,
+}
+
+/// EnsureBot 的 Reply 包装：保留 BotNotRegistered 等错误供网关映射。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct EnsureBotReply {
+    pub result: Result<ActorRef<BotActor>, SupervisorError>,
 }
 
 /// EnsureSession 的 Reply 包装：保留 Agent/Record 错误供网关映射。
@@ -127,9 +186,22 @@ pub struct ArchiveSession {
     pub session_id: SessionId,
 }
 
-/// 停止创建新 session；已有 session 继续。
+/// 停止新输入、排空 active turn、flush；已有 session 不自动删除。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Drain {
+    pub deadline_ms: u64,
+}
+
+/// drain 结果；timed_out 是到期仍未能 flush 的 session。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, kameo::Reply)]
+pub struct DrainAck {
+    pub sessions: usize,
+    pub timed_out: Vec<SessionId>,
+}
+
+/// 查询是否进入 drain；/readyz 用。
 #[derive(Clone, Copy, Debug)]
-pub struct Drain;
+pub struct IsDraining;
 
 struct EnsureDone {
     key: String,
@@ -147,6 +219,9 @@ pub struct SupervisorActor {
     client_keys: HashMap<String, SessionId>,
     pending_ensures: HashMap<String, Vec<ReplySender<EnsureSessionReply>>>,
     draining: bool,
+    bot_specs: HashMap<BotId, Arc<BotSpec>>,
+    bots: HashMap<ConversationId, ActorRef<BotActor>>,
+    bot_deps: SupervisorBots,
 }
 
 impl Actor for SupervisorActor {
@@ -154,6 +229,8 @@ impl Actor for SupervisorActor {
     type Error = std::convert::Infallible;
 
     async fn on_start(init: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+        let mut bot_deps = init.bots;
+        let initial_bots = std::mem::take(&mut bot_deps.specs);
         let deps = SupervisorDeps {
             log: init.log,
             records: init.records,
@@ -178,7 +255,15 @@ impl Actor for SupervisorActor {
             client_keys: HashMap::new(),
             pending_ensures: HashMap::new(),
             draining: false,
+            bot_specs: HashMap::new(),
+            bots: HashMap::new(),
+            bot_deps,
         };
+        for spec in initial_bots {
+            if let Err(error) = supervisor.register_bot_spec(spec) {
+                tracing::error!(%error, "failed to register initial bot");
+            }
+        }
 
         for record in init.initial_records {
             if record.status == SessionStatus::Archived {
@@ -219,6 +304,69 @@ impl Message<RegisterAgent> for SupervisorActor {
         self.agents
             .register(msg.spec)
             .map_err(SupervisorError::Agent)
+    }
+}
+
+impl Message<RegisterBot> for SupervisorActor {
+    type Reply = Result<BotId, SupervisorError>;
+
+    async fn handle(
+        &mut self,
+        msg: RegisterBot,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.register_bot_spec(msg.spec)
+    }
+}
+
+impl Message<EnsureBot> for SupervisorActor {
+    type Reply = EnsureBotReply;
+
+    async fn handle(
+        &mut self,
+        msg: EnsureBot,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.draining {
+            return EnsureBotReply {
+                result: Err(SupervisorError::Draining),
+            };
+        }
+        if let Some(actor) = self.bots.get(&msg.conversation) {
+            return EnsureBotReply {
+                result: Ok(actor.clone()),
+            };
+        }
+        let Some(spec) = self.bot_specs.get(&msg.bot_id).cloned() else {
+            return EnsureBotReply {
+                result: Err(SupervisorError::BotNotRegistered(msg.bot_id.clone())),
+            };
+        };
+        let provider = match self.deps.providers.resolve(&spec.model) {
+            Ok(provider) => provider,
+            Err(error) => {
+                return EnsureBotReply {
+                    result: Err(SupervisorError::Agent(error)),
+                };
+            }
+        };
+        let services: Arc<dyn BotServices> = Arc::new(SupervisorBotServices {
+            supervisor: ctx.actor_ref().clone(),
+        });
+        let actor = BotActor::spawn(BotInit {
+            spec,
+            provider,
+            conversation: msg.conversation.clone(),
+            services,
+            bindings: self.bot_deps.bindings.clone(),
+            conversations: self.bot_deps.conversations.clone(),
+            memory: self.bot_deps.memory.clone(),
+            bus: self.bot_deps.bus.clone(),
+            clock: self.deps.clock.clone(),
+            config: self.bot_deps.config,
+        });
+        self.bots.insert(msg.conversation, actor.clone());
+        EnsureBotReply { result: Ok(actor) }
     }
 }
 
@@ -405,10 +553,164 @@ impl Message<ArchiveSession> for SupervisorActor {
 }
 
 impl Message<Drain> for SupervisorActor {
-    type Reply = ();
+    type Reply = DelegatedReply<DrainAck>;
 
-    async fn handle(&mut self, _msg: Drain, _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, msg: Drain, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.draining = true;
+        let sessions = self
+            .sessions
+            .iter()
+            .map(|(id, actor)| (id.clone(), actor.clone()))
+            .collect::<Vec<_>>();
+        let (delegated, sender) = ctx.reply_sender();
+        let clock = self.deps.clock.clone();
+        tokio::spawn(async move {
+            let deadline = clock.now_ms().saturating_add(msg.deadline_ms);
+            for (_, actor) in &sessions {
+                let _ = actor
+                    .tell(DrainRequest {
+                        deadline_ms: msg.deadline_ms,
+                    })
+                    .await;
+            }
+            let mut cancelled = false;
+            let mut timed_out = Vec::new();
+            loop {
+                let mut pending = Vec::new();
+                for (id, actor) in &sessions {
+                    let snapshot = tokio::time::timeout(
+                        std::time::Duration::from_millis(500),
+                        actor.ask(QueryRequest),
+                    )
+                    .await;
+                    match snapshot {
+                        Ok(Ok(snapshot)) if snapshot.drained => {}
+                        _ => pending.push(id.clone()),
+                    }
+                }
+                if pending.is_empty() {
+                    break;
+                }
+                let now = clock.now_ms();
+                if now >= deadline {
+                    if !cancelled {
+                        cancelled = true;
+                        for (id, actor) in &sessions {
+                            if pending.contains(id) {
+                                let _ = actor
+                                    .tell(CancelRequest {
+                                        turn_id: None,
+                                        reason: Some(CancelReason::Shutdown),
+                                    })
+                                    .await;
+                            }
+                        }
+                    } else if now >= deadline.saturating_add(2_000) {
+                        timed_out = pending;
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if let Some(sender) = sender {
+                sender.send(DrainAck {
+                    sessions: sessions.len(),
+                    timed_out,
+                });
+            }
+        });
+        delegated
+    }
+}
+
+impl Message<IsDraining> for SupervisorActor {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        _msg: IsDraining,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.draining
+    }
+}
+
+impl SupervisorActor {
+    fn register_bot_spec(&mut self, spec: BotSpec) -> Result<BotId, SupervisorError> {
+        spec.validate().map_err(SupervisorError::Bot)?;
+        if let Some(existing) = self.bot_specs.get(&spec.id)
+            && existing.version == spec.version
+            && existing.as_ref() != &spec
+        {
+            return Err(SupervisorError::Bot(BotSpecError::new(format!(
+                "bot {} version {} already exists with different content",
+                spec.id, spec.version
+            ))));
+        }
+        let id = spec.id.clone();
+        self.bot_specs.insert(id.clone(), Arc::new(spec));
+        Ok(id)
+    }
+}
+
+/// 用 Supervisor 实现 BotServices；Bot task 通过它读目录/建 session/派发。
+pub struct SupervisorBotServices {
+    supervisor: ActorRef<SupervisorActor>,
+}
+
+#[async_trait]
+impl BotServices for SupervisorBotServices {
+    async fn list_sessions(&self) -> Result<Vec<BotSession>, BotServiceError> {
+        let sessions = self
+            .supervisor
+            .ask(ListSessions)
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        Ok(sessions.into_iter().map(session_to_bot).collect())
+    }
+
+    async fn ensure_session(&self, spec: SessionSpec) -> Result<BotSession, BotServiceError> {
+        let reply = self
+            .supervisor
+            .ask(EnsureSession { spec })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        reply
+            .result
+            .map(session_to_bot)
+            .map_err(|error| BotServiceError::Rejected(error.to_string()))
+    }
+
+    async fn dispatch(
+        &self,
+        session_id: &SessionId,
+        turn: crate::session::EnqueueTurn,
+    ) -> Result<crate::session::Accepted, BotServiceError> {
+        let actor = self
+            .supervisor
+            .ask(GetSessionHandle {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
+            .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
+        let reply = actor
+            .ask(turn)
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        reply
+            .result
+            .map_err(|error| BotServiceError::Rejected(error.to_string()))
+    }
+}
+
+fn session_to_bot(info: SessionInfo) -> BotSession {
+    BotSession {
+        session_id: info.session_id,
+        agent: info.agent,
+        status: info.status,
+        cwd: info.cwd,
+        created_at_ms: info.created_at_ms,
     }
 }
 
@@ -474,3 +776,7 @@ async fn create_session(
 #[cfg(test)]
 #[path = "supervisor_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "supervisor_recovery_test.rs"]
+mod recovery_tests;
