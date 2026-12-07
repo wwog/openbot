@@ -7,6 +7,11 @@ use http_body_util::BodyExt;
 use kameo::actor::Spawn;
 use openbot_actors::bot::{BotActorConfig, BotBus, BotEvent};
 use openbot_actors::bus::EventBus;
+use openbot_actors::node::remote::RemoteNodeService;
+use openbot_actors::node::{
+    EventAck, EventBatch, HeartbeatAck, MemoryEventSink, NodeError, NodePeer, RemoteCommandAck,
+    RemoteCommandEnvelope, SupervisorNodeService,
+};
 use openbot_actors::session::SessionConfig;
 use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
 use openbot_core::{
@@ -15,6 +20,7 @@ use openbot_core::{
 use openbot_memory::MemoryStoreMemory;
 use openbot_store::{
     MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
+    SessionLog,
 };
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -31,6 +37,8 @@ struct App {
     _dir: tempfile::TempDir,
     router: Router,
     bus: EventBus,
+    log: Arc<MemorySessionLog>,
+    supervisor: kameo::actor::ActorRef<SupervisorActor>,
     model: Arc<FakeModelProvider>,
     bot_bus: BotBus,
 }
@@ -101,8 +109,8 @@ async fn app_with_token(
         bots,
     });
     let state = GatewayState::new(
-        supervisor,
-        log,
+        supervisor.clone(),
+        log.clone(),
         bus.clone(),
         agent,
         dir.path().to_path_buf(),
@@ -117,6 +125,8 @@ async fn app_with_token(
         _dir: dir,
         router: router(state),
         bus,
+        log,
+        supervisor,
         model,
         bot_bus,
     }
@@ -473,4 +483,148 @@ async fn admin_drain_requires_token_and_flips_readyz() {
     let (status, body) = call(&app, Method::GET, "/readyz", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"]["code"], "unavailable");
+}
+
+struct InProcessPeer {
+    service: Arc<SupervisorNodeService>,
+}
+
+#[async_trait::async_trait]
+impl NodePeer for InProcessPeer {
+    async fn heartbeat(
+        &self,
+        _node_id: &openbot_core::NodeId,
+        at_ms: u64,
+    ) -> Result<HeartbeatAck, NodeError> {
+        self.service
+            .heartbeat(&openbot_core::NodeId::from_string("peer"), at_ms)
+            .await
+    }
+
+    async fn execute(
+        &self,
+        envelope: RemoteCommandEnvelope,
+    ) -> Result<RemoteCommandAck, NodeError> {
+        self.service.execute(&envelope).await
+    }
+
+    async fn deliver(&self, batch: EventBatch) -> Result<EventAck, NodeError> {
+        self.service.deliver(&batch).await
+    }
+}
+
+#[tokio::test]
+async fn session_placed_on_remote_node_is_usable_through_local_gateway() {
+    let app = app(
+        vec![FakeExchange::completed(response_with_text("remote ok"))],
+        ApprovalPolicy::Never,
+    )
+    .await;
+
+    let remote_model = Arc::new(FakeModelProvider::new(
+        fake_capabilities(),
+        vec![FakeExchange::completed(response_with_text(
+            "remote node ok",
+        ))],
+    ));
+    let mut providers = openbot_actors::agent::StaticProviderResolver::new();
+    providers.register("fake", "fake-model", remote_model.clone());
+    let remote_log = Arc::new(MemorySessionLog::new());
+    let remote_supervisor = SupervisorActor::spawn(SupervisorInit {
+        log: remote_log.clone(),
+        records: Arc::new(MemorySessionRecordStore::new()),
+        bus: EventBus::default(),
+        clock: Arc::new(openbot_core::SystemClock),
+        providers: Arc::new(providers),
+        tools: Arc::new(ToolRegistry::new()),
+        config: SessionConfig::default(),
+        initial_agents: vec![
+            openbot_core::AgentSpec::new(
+                AgentId::from_string("coder"),
+                1,
+                ModelRef::new("fake", "fake-model"),
+                PromptPlan {
+                    system: vec!["remote".to_owned()],
+                    project_instructions: None,
+                },
+            )
+            .with_tools(ToolPolicy {
+                allow: vec![],
+                deny: vec![],
+                approval: ApprovalPolicy::Never,
+            }),
+        ],
+        initial_records: Vec::new(),
+        bots: SupervisorBots::default(),
+    });
+    let node_id = openbot_core::NodeId::from_string("worker-1");
+    app.supervisor
+        .ask(openbot_actors::supervisor::RegisterNode {
+            node_id: node_id.clone(),
+            peer: Arc::new(InProcessPeer {
+                service: Arc::new(SupervisorNodeService::new(
+                    remote_supervisor,
+                    Arc::new(openbot_core::SystemClock),
+                    15_000,
+                    Arc::new(MemoryEventSink::new()),
+                    remote_log.clone(),
+                )),
+            }),
+        })
+        .await
+        .expect("register node");
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({ "node": "worker-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create remote: {created}");
+    assert_eq!(created["node"], "worker-1");
+    let session_id = SessionId::from_string(
+        created["session_id"]
+            .as_str()
+            .expect("session_id")
+            .to_owned(),
+    );
+
+    let (status, info) = call(
+        &app,
+        Method::GET,
+        &format!("/api/sessions/{session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["node"], "worker-1");
+
+    let mut rx = app.bus.subscribe();
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/sessions/{session_id}/messages"),
+        Some(json!({ "text": "proxied hello" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "send: {accepted}");
+    let terminal = wait_terminal(&mut rx, &session_id).await;
+    assert!(matches!(
+        terminal.payload,
+        openbot_core::EventPayload::TurnCompleted { .. }
+    ));
+    assert_eq!(remote_model.requests().len(), 1);
+    assert_eq!(app.model.requests().len(), 0);
+    assert!(
+        app.log
+            .read_all(&session_id)
+            .await
+            .expect("mirror")
+            .iter()
+            .any(|event| matches!(
+                event.payload,
+                openbot_core::EventPayload::TurnCompleted { .. }
+            ))
+    );
 }

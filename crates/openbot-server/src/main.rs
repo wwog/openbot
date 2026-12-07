@@ -30,6 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(SystemClock),
             config.remote_lease_ms,
             Arc::new(MemoryEventSink::new()),
+            app.log.clone(),
         ));
         register_remote_node(&NodeId::from_string(config.node_id.clone()), service)
             .await

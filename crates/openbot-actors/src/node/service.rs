@@ -7,9 +7,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use openbot_core::{Clock, CommandId, EventEnvelope, NodeId, SessionId};
+use openbot_store::SessionLog;
 use tokio::sync::Mutex;
 
-use crate::supervisor::{ArchiveSession, EnsureSession, SupervisorActor, SupervisorError};
+use crate::session::{SessionHandle, SessionHandleError};
+use crate::supervisor::{
+    ArchiveSession, EnsureSession, GetSessionHandle, SupervisorActor, SupervisorError,
+};
 
 use super::peer::{
     EventAck, EventBatch, HeartbeatAck, NodeError, RemoteCommand, RemoteCommandAck,
@@ -24,6 +28,7 @@ pub struct SupervisorNodeService {
     clock: Arc<dyn Clock>,
     lease_ms: u64,
     sink: Arc<dyn EventSink>,
+    log: Arc<dyn SessionLog>,
     commands: Mutex<HashMap<CommandId, RemoteCommandAck>>,
 }
 
@@ -34,12 +39,14 @@ impl SupervisorNodeService {
         clock: Arc<dyn Clock>,
         lease_ms: u64,
         sink: Arc<dyn EventSink>,
+        log: Arc<dyn SessionLog>,
     ) -> Self {
         Self {
             supervisor,
             clock,
             lease_ms,
             sink,
+            log,
             commands: Mutex::new(HashMap::new()),
         }
     }
@@ -52,6 +59,16 @@ impl SupervisorNodeService {
     pub async fn terminal_seen(&self, session_id: &SessionId) -> bool {
         self.sink.terminal_seen(session_id).await
     }
+
+    async fn handle(&self, session_id: &SessionId) -> Result<SessionHandle, NodeError> {
+        self.supervisor
+            .ask(GetSessionHandle {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| NodeError::Unreachable(error.to_string()))?
+            .ok_or_else(|| NodeError::Rejected(format!("session {session_id} not found")))
+    }
 }
 
 #[async_trait]
@@ -60,15 +77,25 @@ impl RemoteNodeService for SupervisorNodeService {
         &self,
         envelope: &RemoteCommandEnvelope,
     ) -> Result<RemoteCommandAck, NodeError> {
-        if let Some(cached) = self
-            .commands
-            .lock()
-            .await
-            .get(&envelope.command_id)
-            .cloned()
+        let cacheable = matches!(
+            &envelope.command,
+            RemoteCommand::SpawnSession { .. }
+                | RemoteCommand::StopSession { .. }
+                | RemoteCommand::EnqueueTurn { .. }
+                | RemoteCommand::Cancel { .. }
+                | RemoteCommand::ResolveApproval { .. }
+        );
+        if cacheable
+            && let Some(cached) = self
+                .commands
+                .lock()
+                .await
+                .get(&envelope.command_id)
+                .cloned()
         {
             return Ok(cached);
         }
+
         let result = match &envelope.command {
             RemoteCommand::SpawnSession { spec } => {
                 let reply = self
@@ -92,15 +119,76 @@ impl RemoteNodeService for SupervisorNodeService {
                     session_id: session_id.clone(),
                 }
             }
+            RemoteCommand::EnqueueTurn { session_id, turn } => {
+                let handle = self.handle(session_id).await?;
+                match handle.enqueue(turn.clone()).await {
+                    Ok(accepted) => RemoteCommandResult::Enqueued { accepted },
+                    Err(SessionHandleError::EnqueueRejected(rejected)) => {
+                        RemoteCommandResult::EnqueueRejected { rejected }
+                    }
+                    Err(error) => return Err(NodeError::Rejected(error.to_string())),
+                }
+            }
+            RemoteCommand::Cancel {
+                session_id,
+                turn_id,
+                reason,
+            } => {
+                let handle = self.handle(session_id).await?;
+                let ack = handle
+                    .cancel(turn_id.clone(), *reason)
+                    .await
+                    .map_err(|error| NodeError::Rejected(error.to_string()))?;
+                RemoteCommandResult::Cancelled { ack }
+            }
+            RemoteCommand::ResolveApproval {
+                session_id,
+                approval_id,
+                decision,
+                reason,
+            } => {
+                let handle = self.handle(session_id).await?;
+                let ack = handle
+                    .resolve_approval(approval_id.clone(), *decision, reason.clone())
+                    .await
+                    .map_err(|error| NodeError::Rejected(error.to_string()))?;
+                RemoteCommandResult::ApprovalResolved { ack }
+            }
+            RemoteCommand::Query { session_id } => {
+                let handle = self.handle(session_id).await?;
+                let snapshot = handle
+                    .query()
+                    .await
+                    .map_err(|error| NodeError::Rejected(error.to_string()))?;
+                RemoteCommandResult::Snapshot { snapshot }
+            }
+            RemoteCommand::ReadEvents {
+                session_id,
+                from_seq,
+                limit,
+            } => {
+                let limit = if *limit == 0 { 64 } else { (*limit).min(256) };
+                let events = self
+                    .log
+                    .read_from(session_id, *from_seq)
+                    .await
+                    .map_err(|error| NodeError::Internal(error.to_string()))?
+                    .into_iter()
+                    .take(limit)
+                    .collect();
+                RemoteCommandResult::Events { events }
+            }
         };
         let ack = RemoteCommandAck {
             command_id: envelope.command_id.clone(),
             result,
         };
-        self.commands
-            .lock()
-            .await
-            .insert(ack.command_id.clone(), ack.clone());
+        if cacheable {
+            self.commands
+                .lock()
+                .await
+                .insert(ack.command_id.clone(), ack.clone());
+        }
         Ok(ack)
     }
 

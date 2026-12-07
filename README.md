@@ -44,7 +44,9 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 - `openbot-supervisord`：监督 server 子进程、健康检查、异常退出重启、PID 文件、SIGHUP drain+重启、
   SIGTERM drain+退出；与 `/admin/drain`、`/admin/status` 协议配套。
 - Node/remote（M5）：`NodeActor` 连接/心跳/租约、command_id 幂等、EventSink 批量回传与终态重试；
-  kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；server 可用 `OPENBOT_REMOTE_LISTEN` 注册。
+  kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；`RegisterNode` + `EnsureSessionOnNode`
+  支持显式指定远端节点创建 session（client_key 幂等，归档发送 StopSession）；远端 session 的
+  enqueue/cancel/审批/查询经 `SessionHandle` 代理，durable 事件与摘要状态镜像回本地供 gateway/A2A 读取。
 - `openbot-gateway`：HTTP + SSE + 内嵌 UI；会话列表/新建、流式对话、工具卡、审批允许/拒绝、
   会话详情（agent/status/workspace/seq/active turn），`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
 - `openbot-server`：组合根与可执行入口。
@@ -220,8 +222,8 @@ docs/
 
 ## 已知限制
 
-M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的跨进程 placement/peer allowlist/持久 EventSink
-仍是边界；M6 已完成 MCP/skills/code mode 接线与 UI 最小切片（Bot 专用聊天、MCP/skills 管理页、
+M4 的 snapshot/压缩与未来 schema 字段迁移尚未实现；M5 的远端事件镜像只含 durable 事件（无 token delta）、
+镜像/placement 不跨本地重启持久化、peer allowlist 与持久 EventSink 仍是边界；M6 已完成 MCP/skills/code mode 接线与 UI 最小切片（Bot 专用聊天、MCP/skills 管理页、
 artifact/reasoning 展开、多会话并发视图等 UI 扩展待做；skills 热更新、per-session MCP 隔离、
 code mode 逐工具审批未做）；A2A push notifications 未做。
 memory 目前是关键词召回而非向量检索；Bot SSE 是 live-only。详细缺口见 [docs/roadmap.md](docs/roadmap.md)。

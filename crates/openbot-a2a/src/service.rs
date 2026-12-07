@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 use kameo::actor::ActorRef;
 use openbot_actors::bus::EventBus;
-use openbot_actors::session::{
-    CancelRequest, EnqueueMode, EnqueueRejected, EnqueueTurn, ResolveRequest,
-};
+use openbot_actors::session::{EnqueueMode, EnqueueTurn};
 use openbot_actors::supervisor::{
     EnsureSession, GetSessionHandle, SupervisorActor, SupervisorError,
 };
@@ -252,11 +250,7 @@ impl A2aService {
             trace_id: TraceId::generate(),
             mode: EnqueueMode::Queue,
         };
-        let reply = handle
-            .ask(turn)
-            .await
-            .map_err(|error| A2aError::internal(error.to_string()))?;
-        let accepted = reply.result.map_err(map_enqueue_error)?;
+        let accepted = handle.enqueue(turn).await.map_err(map_handle_error)?;
         let now = self.now_ms();
         let record = TaskRecord {
             task_id: accepted.turn_id.clone(),
@@ -346,17 +340,14 @@ impl A2aService {
             .map_err(|error| A2aError::internal(error.to_string()))?
             .ok_or_else(|| A2aError::session_not_found(&record.context_id))?;
         for resolution in decisions {
-            let reply = handle
-                .ask(ResolveRequest {
-                    approval_id: ApprovalId::from_string(resolution.approval_id.trim()),
-                    decision: resolution.decision,
-                    reason: resolution.reason,
-                })
+            handle
+                .resolve_approval(
+                    ApprovalId::from_string(resolution.approval_id.trim()),
+                    resolution.decision,
+                    resolution.reason,
+                )
                 .await
-                .map_err(|error| A2aError::internal(error.to_string()))?;
-            reply
-                .result
-                .map_err(|error| A2aError::internal(error.to_string()))?;
+                .map_err(map_handle_error)?;
         }
 
         self.tasks
@@ -404,12 +395,9 @@ impl A2aService {
             .map_err(|error| A2aError::internal(error.to_string()))?;
         if let Some(handle) = handle {
             let _ = handle
-                .ask(CancelRequest {
-                    turn_id: Some(task_id.clone()),
-                    reason: Some(CancelReason::User),
-                })
+                .cancel(Some(task_id.clone()), Some(CancelReason::User))
                 .await
-                .map_err(|error| A2aError::internal(error.to_string()))?;
+                .map_err(map_handle_error)?;
         }
         self.get_task(task_id).await
     }
@@ -489,8 +477,15 @@ impl A2aService {
     }
 }
 
-fn map_enqueue_error(error: EnqueueRejected) -> A2aError {
-    A2aError::rejected(error.to_string())
+fn map_handle_error(error: openbot_actors::session::SessionHandleError) -> A2aError {
+    use openbot_actors::session::SessionHandleError;
+    match error {
+        SessionHandleError::EnqueueRejected(error) => A2aError::rejected(error.to_string()),
+        SessionHandleError::Command(error) => A2aError::internal(error.to_string()),
+        SessionHandleError::Remote(error) | SessionHandleError::Unavailable(error) => {
+            A2aError::internal(error)
+        }
+    }
 }
 
 fn approval_resolutions(params: &SendMessageParams) -> Result<Vec<ApprovalResolution>, A2aError> {

@@ -92,6 +92,9 @@ M0 + M1 + M2 + M3 + M4 + M5 已落地：
 | 远端订阅终态不丢 | `node/actor_test.rs::subscription_delivers_terminal_batch_with_retry`、`partition_marks...` | 通过 |
 | EventSink 批量去重 | `node/sink_test.rs` | 通过 |
 | kameo remote 接线 | `node/remote_test.rs::kameo_remote_self_lookup_roundtrip` | 通过 |
+| 显式 node placement | `supervisor_test.rs::placement_spawns_on_explicit_node...`、`placement_rejects_unknown_node...` | 通过 |
+| 远端命令代理 | `supervisor_remote_test.rs::remote_session_commands_and_events_are_proxied...`、`remote_cancel_is_forwarded...` | 通过 |
+| 远端经 gateway 交互 | `gateway/routes_test.rs::session_placed_on_remote_node_is_usable_through_local_gateway` | 通过 |
 | 首 token 前重试 / 后不重试 | `actor_test.rs` retry 用例 | 通过 |
 | UI 冒烟 | 浏览器实测：创建会话、流式回复、工具卡、审批允许 | 通过 |
 | Accepted p99 | `actor_test.rs::enqueue_accepted_p99_stays_within_memory_slo` | 1.16ms ≤ 20ms |
@@ -186,10 +189,18 @@ M4 已知边界（不阻塞 M5）：
 - kameo remote：`RemoteNodeActor`（remote id `openbot.node`）、execute/deliver/heartbeat 三种 remote message、
   `KameoNodePeer` lookup/ask、`SupervisorNodeService` Spawn/Stop/EventSink。
 - server 可选 `OPENBOT_REMOTE_LISTEN` 启动 swarm 并注册 `node/{id}`；自环 lookup 测试通过。
+- 显式 placement：`RegisterNode` 注册远端 `NodePeer`，`EnsureSessionOnNode` 通过
+  `SpawnSession` 在指定节点创建/复用 session；client_key 幂等，`SessionInfo.node` 标记节点；
+  远端 session 归档会发送 `StopSession`。
+- 远端命令/事件代理：`SessionHandle` 统一本地/远端命令，gateway/A2A 通过 `RemoteSessionClient`
+  代理 enqueue/cancel/resolve_approval/query；远端 durable 事件轮询镜像回本地 SessionLog/EventBus，
+  摘要状态随 TurnStarted/终态事件同步，本地 SSE/A2A/会话列表无需区分 placement。归档时取消镜像。
 
 M5 已知边界（不阻塞 M6）：
 
-- 尚未做跨进程两台节点的真实 placement/迁移；v1 不做自动 failover。
+- 事件镜像只搬运 durable 事件，不转发 token delta；流式文本在 turn 结束后一次性可见。
+- mirror/placement 状态不持久化，本地 Supervisor 重启后不自动恢复远端镜像。
+- 无自动 placement、迁移或 failover；节点注册仍由服务端代码显式完成。
 - 心跳目前由调用方/测试驱动，没有独立后台 heartbeat loop。
 - EventSink 默认内存实现；未持久化 pending 批次。
 - remote 传输未做 peer allowlist/身份校验/TLS；部署层负责。
@@ -281,7 +292,7 @@ M6 已知边界（不阻塞下一阶段）：
 | M2 | Bot + memory + 路由绑定 + 派发（已完成） | Bot 重启不丢上下文；2 轮上限；快路径/回退 |
 | M3 | A2A server + Agent Card + TaskStore（已完成） | task↔turn、INPUT_REQUIRED、幂等、断线回放 |
 | M4 | 恢复 + drain + supervisord + schema 版本（已完成） | kill -9 恢复；升级后补事件；旧日志 replay |
-| M5 | kameo remote + NodeActor + EventSink（已完成；跨进程 placement 边界） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
+| M5 | kameo remote + NodeActor + EventSink（显式 placement 与远端命令/事件代理已完成） | 远端订阅不丢终态；分区 Unreachable；重复命令幂等 |
 | M6 | MCP + skills + boa code mode + 完整 UI（MCP/skills/code mode 接线、UI 最小切片已完成；UI 扩展待做） | 降级/预算终止可测；安全测试通过 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
@@ -300,7 +311,7 @@ Tailwind CSS 4 + Storybook 11，`packages/app` 仍是 React 宿主占位。
 3. **多租户**：v1 是否只做单租户 + 预留字段？
 4. **Code mode 信任级别**：模型生成脚本默认 in-process 还是 subprocess？
 5. **Agent 升级 UX**：active session 是否允许显式升级，还是只能新 Session？
-6. **远程放置**：v1 只支持显式 placement，还是自动选择？
+6. **远程放置**：v1 已支持显式 placement；自动选择/迁移是否进入 v2？
 7. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
 
 ## 6. 复现命令

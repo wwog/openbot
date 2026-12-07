@@ -12,7 +12,7 @@ use openbot_testkit::fake_model::{
 use openbot_tools::ToolRegistry;
 
 use super::*;
-use crate::session::{EnqueueTurn, QueryRequest, SessionConfig, WorkerConfig};
+use crate::session::{EnqueueTurn, SessionConfig, WorkerConfig};
 
 fn make_agent() -> openbot_core::AgentSpec {
     openbot_core::AgentSpec::new(
@@ -197,17 +197,15 @@ async fn kill9_partial_tail_is_truncated_inflight_interrupted_and_legacy_schema_
         .await
         .expect("handle")
         .expect("restored");
-    let snapshot = handle.ask(QueryRequest).await.expect("query");
+    let snapshot = handle.query().await.expect("query");
     assert_eq!(snapshot.status, SessionStatus::Idle);
     assert!(!snapshot.drained);
 
     let mut rx = bus.subscribe();
     handle
-        .ask(EnqueueTurn::text("after crash", ClientMsgId::generate()))
+        .enqueue(EnqueueTurn::text("after crash", ClientMsgId::generate()))
         .await
-        .expect("enqueue")
-        .result
-        .expect("accepted");
+        .expect("enqueue");
     let terminal = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let openbot_core::SessionStreamEvent::Durable { event } =

@@ -33,8 +33,9 @@ async fn service() -> SupervisorNodeService {
         deny: Vec::new(),
         approval: ApprovalPolicy::Never,
     });
+    let log = Arc::new(MemorySessionLog::new());
     let supervisor = SupervisorActor::spawn(SupervisorInit {
-        log: Arc::new(MemorySessionLog::new()),
+        log: log.clone(),
         records: Arc::new(MemorySessionRecordStore::new()),
         bus: EventBus::default(),
         clock: Arc::new(SystemClock),
@@ -50,6 +51,7 @@ async fn service() -> SupervisorNodeService {
         Arc::new(SystemClock),
         15_000,
         Arc::new(crate::node::MemoryEventSink::new()),
+        log,
     )
 }
 

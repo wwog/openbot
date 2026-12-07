@@ -109,6 +109,7 @@ impl NodePeer for FakePeer {
             RemoteCommand::StopSession { session_id } => {
                 RemoteCommandResult::SessionStopped { session_id }
             }
+            _ => RemoteCommandResult::Ok,
         };
         let ack = RemoteCommandAck {
             command_id: envelope.command_id,

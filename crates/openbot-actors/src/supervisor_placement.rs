@@ -1,12 +1,15 @@
-//! Supervisor 的跨进程 placement：显式注册节点并把 SpawnSession 委派给远端。
-//! 负责 command_id 幂等、client_key 幂等与远端 session 摘要缓存；不代理 turn/审批。
-//! 远端 session 目前只做控制面可见；事件/命令通道仍由该节点自己的入口处理。
+//! Supervisor 的跨进程 placement：显式注册节点、委派 SpawnSession，并维护本地镜像。
+//! 负责 command_id/client_key 幂等、远端事件轮询镜像与摘要状态同步；
+//! 命令代理在 node/client.rs，session 句柄在 session/handle.rs。
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use kameo::reply::DelegatedReply;
-use openbot_core::{CommandId, NodeId, SessionId, SessionSpec, SessionStatus};
+use openbot_core::{CommandId, EventPayload, NodeId, SessionId, SessionSpec, SessionStatus};
+use tokio_util::sync::CancellationToken;
 
 use crate::node::{NodePeer, RemoteCommand, RemoteCommandEnvelope, RemoteCommandResult};
 
@@ -114,7 +117,7 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
                     RemoteCommandResult::SessionCreated { session_id } => Ok(SessionInfo {
                         session_id,
                         agent: spec.agent.clone(),
-                        status: SessionStatus::Active,
+                        status: SessionStatus::Idle,
                         cwd: spec.cwd.clone(),
                         created_at_ms: clock.now_ms(),
                         node: Some(node.clone()),
@@ -146,12 +149,24 @@ impl Message<RemoteEnsureDone> for SupervisorActor {
         msg: RemoteEnsureDone,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let self_ref = _ctx.actor_ref().clone();
         let waiters = self.pending_remote.remove(&msg.key).unwrap_or_default();
         match msg.result {
             Ok(mut info) => {
-                info.node = Some(msg.node);
+                let node = msg.node.clone();
+                info.node = Some(node.clone());
                 if let Some(client_key) = msg.client_key {
                     self.client_keys.insert(client_key, info.session_id.clone());
+                }
+                if let Some(peer) = self.nodes.get(&node).cloned() {
+                    let cancel = spawn_remote_mirror(
+                        peer,
+                        info.session_id.clone(),
+                        self.deps.log.clone(),
+                        self.deps.bus.clone(),
+                        self_ref.clone(),
+                    );
+                    self.remote_mirrors.insert(info.session_id.clone(), cancel);
                 }
                 self.infos.insert(info.session_id.clone(), info.clone());
                 for waiter in waiters {
@@ -181,6 +196,9 @@ impl SupervisorActor {
         else {
             return false;
         };
+        if let Some(cancel) = self.remote_mirrors.remove(session_id) {
+            cancel.cancel();
+        }
         if let Some(info) = self.infos.get_mut(session_id) {
             info.status = SessionStatus::Archived;
         }
@@ -199,4 +217,118 @@ impl SupervisorActor {
         }
         true
     }
+}
+
+/// 镜像批次触发的状态同步；只更新远端 session 的本地摘要。
+struct RemoteStatusChanged {
+    session_id: SessionId,
+    status: SessionStatus,
+}
+
+impl Message<RemoteStatusChanged> for SupervisorActor {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        msg: RemoteStatusChanged,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(info) = self.infos.get_mut(&msg.session_id) else {
+            return;
+        };
+        if info.node.is_none() {
+            return;
+        }
+        info.status = msg.status;
+    }
+}
+
+/// 从按 seq 排序的事件推导 session 摘要状态；无状态事件返回 None。
+fn mirrored_status(events: &[openbot_core::EventEnvelope]) -> Option<SessionStatus> {
+    events.iter().fold(None, |status, event| {
+        let next = match event.payload {
+            EventPayload::TurnStarted { .. } => Some(SessionStatus::Active),
+            EventPayload::TurnCompleted { .. }
+            | EventPayload::TurnFailed { .. }
+            | EventPayload::TurnCancelled { .. }
+            | EventPayload::TurnInterrupted { .. } => Some(SessionStatus::Idle),
+            EventPayload::SessionArchived => Some(SessionStatus::Archived),
+            _ => None,
+        };
+        next.or(status)
+    })
+}
+
+/// 轮询远端 durable 事件并镜像到本地 log/bus，使 gateway/A2A 的本地读取路径可用。
+fn spawn_remote_mirror(
+    peer: Arc<dyn NodePeer>,
+    session_id: SessionId,
+    log: Arc<dyn openbot_store::SessionLog>,
+    bus: crate::bus::EventBus,
+    supervisor: ActorRef<SupervisorActor>,
+) -> CancellationToken {
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    tokio::spawn(async move {
+        let mut next = match log.read_from(&session_id, 1).await {
+            Ok(events) => events.last().map_or(1, |event| event.seq.saturating_add(1)),
+            Err(_) => 1,
+        };
+        loop {
+            if token.is_cancelled() {
+                return;
+            }
+            match peer.fetch_events(&session_id, next, 64).await {
+                Ok(events) if events.is_empty() => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Ok(events) => {
+                    let events = events
+                        .into_iter()
+                        .filter(|event| event.seq >= next)
+                        .collect::<Vec<_>>();
+                    if events.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    if let Err(error) = log.append(&session_id, &events).await {
+                        tracing::warn!(%error, %session_id, "remote event mirror append failed");
+                        // 重新对齐本地 seq，避免永久卡在 gap。
+                        next = match log.read_from(&session_id, 1).await {
+                            Ok(local) => {
+                                local.last().map_or(1, |event| event.seq.saturating_add(1))
+                            }
+                            Err(_) => next,
+                        };
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                    let status = mirrored_status(&events);
+                    let archived = events
+                        .iter()
+                        .any(|event| matches!(event.payload, EventPayload::SessionArchived));
+                    if let Some(status) = status {
+                        let _ = supervisor
+                            .tell(RemoteStatusChanged {
+                                session_id: session_id.clone(),
+                                status,
+                            })
+                            .await;
+                    }
+                    for event in events {
+                        next = event.seq.saturating_add(1);
+                        let _ = bus.publish_durable(event);
+                    }
+                    if archived {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %session_id, "remote event mirror fetch failed");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+    cancel
 }

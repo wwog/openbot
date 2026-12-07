@@ -120,7 +120,7 @@ async fn ensure(fixture: &Fixture, client_key: &str) -> SessionInfo {
 }
 
 async fn handle(fixture: &Fixture, session_id: &SessionId) -> ActorRef<SessionActor> {
-    fixture
+    match fixture
         .supervisor
         .ask(GetSessionHandle {
             session_id: session_id.clone(),
@@ -128,6 +128,10 @@ async fn handle(fixture: &Fixture, session_id: &SessionId) -> ActorRef<SessionAc
         .await
         .expect("get handle")
         .expect("session handle")
+    {
+        SessionHandle::Local(actor) => actor,
+        SessionHandle::Remote(_) => panic!("expected local session"),
+    }
 }
 
 async fn collect_terminal(
@@ -604,6 +608,8 @@ impl NodePeer for FakeNodePeer {
             RemoteCommand::StopSession { session_id } => RemoteCommandResult::SessionStopped {
                 session_id: session_id.clone(),
             },
+            RemoteCommand::ReadEvents { .. } => RemoteCommandResult::Events { events: Vec::new() },
+            _ => RemoteCommandResult::Ok,
         };
         Ok(RemoteCommandAck {
             command_id: envelope.command_id,
@@ -649,12 +655,17 @@ async fn placement_spawns_on_explicit_node_and_is_client_key_idempotent() {
         .result
         .expect("remote session");
     assert_eq!(info.node, Some(NodeId::from_string("worker-1")));
-    assert_eq!(info.status, SessionStatus::Active);
+    // 远端 spawn 完成后 session 尚无可执行 turn，摘要应为 Idle 而非 Active。
+    assert_eq!(info.status, SessionStatus::Idle);
     assert_eq!(info.session_id, peer.session_id);
 
-    let commands = peer.commands();
-    assert_eq!(commands.len(), 1);
-    match &commands[0].command {
+    let spawns = peer
+        .commands()
+        .into_iter()
+        .filter(|command| matches!(command.command, RemoteCommand::SpawnSession { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(spawns.len(), 1);
+    match &spawns[0].command {
         RemoteCommand::SpawnSession { spec: sent } => assert_eq!(sent, &spec),
         other => panic!("unexpected command: {other:?}"),
     }
@@ -670,7 +681,12 @@ async fn placement_spawns_on_explicit_node_and_is_client_key_idempotent() {
         .result
         .expect("same session");
     assert_eq!(again.session_id, info.session_id);
-    assert_eq!(peer.commands().len(), 1, "client key must not spawn twice");
+    let spawn_count = peer
+        .commands()
+        .iter()
+        .filter(|command| matches!(command.command, RemoteCommand::SpawnSession { .. }))
+        .count();
+    assert_eq!(spawn_count, 1, "client key must not spawn twice");
 
     let listed = fixture.supervisor.ask(ListSessions).await.expect("list");
     assert!(listed.iter().any(|item| item.session_id == info.session_id));

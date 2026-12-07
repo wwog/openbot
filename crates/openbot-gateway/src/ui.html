@@ -166,6 +166,7 @@
     <dt>Session</dt><dd id="detail-id" data-testid="detail-id">—</dd>
     <dt>Agent</dt><dd id="detail-agent" data-testid="detail-agent">—</dd>
     <dt>状态</dt><dd id="detail-status" data-testid="detail-status">—</dd>
+    <dt>节点</dt><dd id="detail-node" data-testid="detail-node">本地</dd>
     <dt>Workspace</dt><dd id="detail-cwd" data-testid="detail-cwd">—</dd>
     <dt>创建时间</dt><dd id="detail-created" data-testid="detail-created">—</dd>
     <dt>最新 seq</dt><dd id="detail-seq" data-testid="detail-seq">0</dd>
@@ -239,7 +240,8 @@
       button.dataset.testid = 'session-item';
       button.dataset.sessionId = session.session_id;
       button.append(el('div', null, `会话 ${session.session_id.slice(-8)}`));
-      button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}`));
+      const node = session.node ? ` · ${session.node}` : '';
+      button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}${node}`));
       if (session.session_id === state.sessionId) button.classList.add('active');
       button.onclick = () => selectSession(session.session_id);
       box.append(button);
@@ -292,6 +294,7 @@
     $('detail-id').textContent = state.sessionId || '—';
     $('detail-agent').textContent = agent;
     $('detail-status').textContent = info.status || '—';
+    $('detail-node').textContent = info.node || '本地';
     $('detail-cwd').textContent = info.cwd || '—';
     $('detail-created').textContent = info.created_at_ms
       ? new Date(info.created_at_ms).toLocaleString()

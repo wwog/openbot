@@ -5,6 +5,7 @@ mod actor;
 mod approvals;
 mod commands;
 mod context;
+mod handle;
 mod lifecycle;
 mod messages;
 mod recovery;
@@ -22,6 +23,7 @@ pub use actor::{
 };
 pub use approvals::ApprovalInfo;
 pub use context::{BuiltContext, ContextBuilder};
+pub use handle::{SessionHandle, SessionHandleError};
 pub use messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
     DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,

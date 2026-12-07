@@ -11,12 +11,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use openbot_actors::bot::{BotRejected, Ingest};
 use openbot_actors::session::{
-    CancelRequest, EnqueueMode, EnqueueRejected, EnqueueTurn, QueryRequest, ResolveRequest,
-    SessionCommandError,
+    EnqueueMode, EnqueueRejected, EnqueueTurn, SessionCommandError, SessionHandle,
+    SessionHandleError,
 };
 use openbot_actors::supervisor::{
-    Drain, DrainAck, EnsureBot, EnsureSession, GetSession, GetSessionHandle, IsDraining,
-    ListSessions, SessionInfo, SupervisorError,
+    Drain, DrainAck, EnsureBot, EnsureSession, EnsureSessionOnNode, GetSession, GetSessionHandle,
+    IsDraining, ListSessions, SessionInfo, SupervisorError,
 };
 use openbot_core::{
     AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, SessionId,
@@ -67,6 +67,9 @@ pub struct CreateSessionRequest {
     pub cwd: Option<PathBuf>,
     #[serde(default)]
     pub client_key: Option<String>,
+    /// 显式远端 placement；None/空串表示本地。
+    #[serde(default)]
+    pub node: Option<String>,
 }
 
 /// 发消息请求。
@@ -190,11 +193,22 @@ async fn create_session(
     if let Some(key) = request.client_key.filter(|key| !key.trim().is_empty()) {
         spec = spec.with_client_key(key);
     }
-    let reply = state
-        .supervisor
-        .ask(EnsureSession { spec })
-        .await
-        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    let reply = if let Some(node) = request.node.filter(|node| !node.trim().is_empty()) {
+        state
+            .supervisor
+            .ask(EnsureSessionOnNode {
+                spec,
+                node: openbot_core::NodeId::from_string(node),
+            })
+            .await
+            .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
+    } else {
+        state
+            .supervisor
+            .ask(EnsureSession { spec })
+            .await
+            .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
+    };
     let session = reply.result.map_err(map_supervisor)?;
     Ok(Json(CreateSessionResponse { session }))
 }
@@ -257,11 +271,7 @@ async fn send_message(
     if turn.mode == EnqueueMode::Interrupt {
         turn.mode = EnqueueMode::Interrupt;
     }
-    let reply = actor
-        .ask(turn)
-        .await
-        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
-    let accepted = reply.result.map_err(map_enqueue)?;
+    let accepted = actor.enqueue(turn).await.map_err(map_enqueue_handle)?;
     Ok((StatusCode::ACCEPTED, Json(accepted)))
 }
 
@@ -276,14 +286,11 @@ async fn cancel(
         .turn_id
         .filter(|id| !id.trim().is_empty())
         .map(TurnId::from_string);
-    let reply = actor
-        .ask(CancelRequest {
-            turn_id,
-            reason: body.reason.or(Some(CancelReason::User)),
-        })
+    let ack = actor
+        .cancel(turn_id, body.reason.or(Some(CancelReason::User)))
         .await
-        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
-    Ok(Json(reply))
+        .map_err(map_handle_unavailable)?;
+    Ok(Json(ack))
 }
 
 async fn resolve_approval(
@@ -296,15 +303,14 @@ async fn resolve_approval(
         return Err(ApiError::bad_request("审批 id 不能为空", "刷新会话后重试"));
     }
     let actor = session_handle(&state, &session_id).await?;
-    let reply = actor
-        .ask(ResolveRequest {
-            approval_id: openbot_core::ApprovalId::from_string(approval_id),
-            decision: body.decision,
-            reason: body.reason,
-        })
+    let ack = actor
+        .resolve_approval(
+            openbot_core::ApprovalId::from_string(approval_id),
+            body.decision,
+            body.reason,
+        )
         .await
-        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))?;
-    let ack = reply.result.map_err(map_session_error)?;
+        .map_err(map_resolve_handle)?;
     Ok(Json(ack))
 }
 
@@ -508,7 +514,7 @@ fn authorize_admin(state: &GatewayState, headers: &HeaderMap) -> Result<(), ApiE
 async fn session_handle(
     state: &GatewayState,
     session_id: &SessionId,
-) -> Result<kameo::actor::ActorRef<openbot_actors::session::SessionActor>, ApiError> {
+) -> Result<SessionHandle, ApiError> {
     state
         .supervisor
         .ask(GetSessionHandle {
@@ -527,6 +533,24 @@ fn parse_session_id(raw: &str) -> Result<SessionId, ApiError> {
         ));
     }
     Ok(SessionId::from_string(raw))
+}
+
+fn map_handle_unavailable(error: SessionHandleError) -> ApiError {
+    ApiError::unavailable(error.to_string())
+}
+
+fn map_enqueue_handle(error: SessionHandleError) -> ApiError {
+    match error {
+        SessionHandleError::EnqueueRejected(error) => map_enqueue(error),
+        other => map_handle_unavailable(other),
+    }
+}
+
+fn map_resolve_handle(error: SessionHandleError) -> ApiError {
+    match error {
+        SessionHandleError::Command(error) => map_session_error(error),
+        other => map_handle_unavailable(other),
+    }
 }
 
 fn map_enqueue(error: EnqueueRejected) -> ApiError {
@@ -609,9 +633,9 @@ pub async fn session_snapshot(
 ) -> Result<openbot_actors::session::SessionSnapshot, ApiError> {
     session_handle(state, session_id)
         .await?
-        .ask(QueryRequest)
+        .query()
         .await
-        .map_err(|error| ApiError::unavailable(format!("session actor 不可用: {error}")))
+        .map_err(map_handle_unavailable)
 }
 
 #[cfg(test)]

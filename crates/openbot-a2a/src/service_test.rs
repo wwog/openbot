@@ -141,21 +141,12 @@ async fn approval_maps_to_input_required_and_resumes() {
         .await
         .expect("handle")
         .expect("exists");
-    let snapshot = handle
-        .ask(openbot_actors::session::QueryRequest)
-        .await
-        .expect("query");
+    let snapshot = handle.query().await.expect("query");
     let approval_id = snapshot.pending_approvals[0].approval_id.clone();
     handle
-        .ask(openbot_actors::session::ResolveRequest {
-            approval_id,
-            decision: ApprovalDecision::Approve,
-            reason: None,
-        })
+        .resolve_approval(approval_id, ApprovalDecision::Approve, None)
         .await
-        .expect("resolve")
-        .result
-        .expect("resolved");
+        .expect("resolve");
     let completed = poll_state(&fixture, &task, TaskState::Completed).await;
     assert_eq!(
         completed.artifacts[0].parts,

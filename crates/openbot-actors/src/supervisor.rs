@@ -15,19 +15,18 @@ use openbot_core::{
 };
 use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
 use openbot_store::{
-    BindingStore, ConversationStore, LogError, MemoryBindingStore, MemoryConversationStore,
-    RecordError, SessionLog, SessionRecordStore,
+    BindingStore, ConversationStore, MemoryBindingStore, MemoryConversationStore, SessionLog,
+    SessionRecordStore,
 };
 use openbot_tools::ToolRegistry;
 
-use crate::agent::{
-    AgentActor, AgentCatalog, AgentError, ProviderResolver, ResolvedAgent, spawn_agent_actor,
-};
+use crate::agent::{AgentActor, AgentCatalog, ProviderResolver, ResolvedAgent, spawn_agent_actor};
 use crate::bot::{
     BotActor, BotActorConfig, BotBus, BotInit, BotServiceError, BotServices, BotSession,
 };
 use crate::bus::EventBus;
-use crate::node::NodePeer;
+use crate::node::{NodePeer, RemoteSessionClient};
+use crate::session::SessionHandle;
 use crate::session::{
     ArchiveRequest, CancelRequest, DrainRequest, QueryRequest, RecoveredSession, SessionActor,
     SessionConfig, SessionInit, recover,
@@ -85,55 +84,10 @@ struct SupervisorDeps {
     config: SessionConfig,
 }
 
-/// 对外 session 摘要。
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SessionInfo {
-    pub session_id: SessionId,
-    pub agent: AgentRef,
-    pub status: SessionStatus,
-    pub cwd: std::path::PathBuf,
-    pub created_at_ms: u64,
-    /// 远端 placement 的目标节点；本地 session 为 None。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node: Option<NodeId>,
-}
+#[path = "supervisor_types.rs"]
+mod types;
 
-/// Supervisor 错误；网关映射 404/409/500。
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SupervisorError {
-    #[error(transparent)]
-    Agent(#[from] AgentError),
-    #[error("session record error: {0}")]
-    Record(String),
-    #[error("session log error: {0}")]
-    Log(String),
-    #[error("supervisor is draining")]
-    Draining,
-    #[error("session {0} not found")]
-    SessionNotFound(SessionId),
-    #[error("invalid bot spec: {0}")]
-    Bot(BotSpecError),
-    #[error("bot {0} is not registered")]
-    BotNotRegistered(BotId),
-    #[error("node {0} is not registered for placement")]
-    NodeNotConfigured(NodeId),
-    #[error("remote node error: {0}")]
-    Node(String),
-    #[error("internal supervisor error: {0}")]
-    Internal(String),
-}
-
-impl From<RecordError> for SupervisorError {
-    fn from(error: RecordError) -> Self {
-        Self::Record(error.to_string())
-    }
-}
-
-impl From<LogError> for SupervisorError {
-    fn from(error: LogError) -> Self {
-        Self::Log(error.to_string())
-    }
-}
+pub use types::{SessionInfo, SupervisorError};
 
 /// 注册 AgentSpec；同版本同内容幂等。
 #[derive(Clone, Debug)]
@@ -229,6 +183,8 @@ pub struct SupervisorActor {
     pending_remote: HashMap<String, Vec<ReplySender<EnsureSessionReply>>>,
     /// 显式注册的远端 placement 节点。
     nodes: HashMap<NodeId, Arc<dyn NodePeer>>,
+    /// 远端事件镜像任务；归档时取消。
+    remote_mirrors: HashMap<SessionId, tokio_util::sync::CancellationToken>,
     draining: bool,
     bot_specs: HashMap<BotId, Arc<BotSpec>>,
     bots: HashMap<ConversationId, ActorRef<BotActor>>,
@@ -267,6 +223,7 @@ impl Actor for SupervisorActor {
             pending_ensures: HashMap::new(),
             pending_remote: HashMap::new(),
             nodes: HashMap::new(),
+            remote_mirrors: HashMap::new(),
             draining: false,
             bot_specs: HashMap::new(),
             bots: HashMap::new(),
@@ -509,14 +466,28 @@ impl Message<GetSession> for SupervisorActor {
 }
 
 impl Message<GetSessionHandle> for SupervisorActor {
-    type Reply = Option<ActorRef<SessionActor>>;
+    type Reply = Option<SessionHandle>;
 
     async fn handle(
         &mut self,
         msg: GetSessionHandle,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.sessions.get(&msg.session_id).cloned()
+        if let Some(info) = self.infos.get(&msg.session_id)
+            && let Some(node) = &info.node
+        {
+            return self.nodes.get(node).map(|peer| {
+                SessionHandle::Remote(RemoteSessionClient::new(
+                    node.clone(),
+                    msg.session_id.clone(),
+                    peer.clone(),
+                ))
+            });
+        }
+        self.sessions
+            .get(&msg.session_id)
+            .cloned()
+            .map(SessionHandle::Local)
     }
 }
 
@@ -710,13 +681,12 @@ impl BotServices for SupervisorBotServices {
             .await
             .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
             .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
-        let reply = actor
-            .ask(turn)
-            .await
-            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
-        reply
-            .result
-            .map_err(|error| BotServiceError::Rejected(error.to_string()))
+        actor.enqueue(turn).await.map_err(|error| match error {
+            crate::session::SessionHandleError::EnqueueRejected(message) => {
+                BotServiceError::Rejected(message.to_string())
+            }
+            other => BotServiceError::Unavailable(other.to_string()),
+        })
     }
 }
 
@@ -798,6 +768,10 @@ pub use placement::{EnsureSessionOnNode, RegisterNode};
 #[cfg(test)]
 #[path = "supervisor_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "supervisor_remote_test.rs"]
+mod remote_tests;
 
 #[cfg(test)]
 #[path = "supervisor_recovery_test.rs"]
