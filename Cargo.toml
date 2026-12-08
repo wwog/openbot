@@ -5,6 +5,9 @@ members = [
     "crates/openbot-model-grok",
     "crates/openbot-core",
     "crates/openbot-store",
+    "crates/openbot-sandbox-mac",
+    "crates/openbot-sandbox-linux",
+    "crates/openbot-sandbox-win",
     "crates/openbot-testkit",
     "crates/openbot-tools",
     "crates/openbot-mcp",
@@ -27,6 +30,9 @@ openbot-model = { path = "crates/openbot-model" }
 openbot-model-grok = { path = "crates/openbot-model-grok" }
 openbot-core = { path = "crates/openbot-core" }
 openbot-store = { path = "crates/openbot-store" }
+openbot-sandbox-mac = { path = "crates/openbot-sandbox-mac" }
+openbot-sandbox-linux = { path = "crates/openbot-sandbox-linux" }
+openbot-sandbox-win = { path = "crates/openbot-sandbox-win" }
 openbot-testkit = { path = "crates/openbot-testkit" }
 openbot-tools = { path = "crates/openbot-tools" }
 openbot-mcp = { path = "crates/openbot-mcp" }
@@ -65,6 +71,8 @@ tokio = { version = "1", features = [
     "signal",
 ] }
 tokio-util = "0.7"
+tree-sitter = "0.25.10"
+tree-sitter-bash = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"

@@ -15,12 +15,12 @@ use openbot_actors::session::{
     SessionHandleError,
 };
 use openbot_actors::supervisor::{
-    Drain, DrainAck, EnsureBot, EnsureSession, EnsureSessionOnNode, GetSession, GetSessionHandle,
-    IsDraining, ListSessions, SessionInfo, SupervisorError,
+    DetachProject, Drain, DrainAck, EnsureBot, EnsureSession, EnsureSessionOnNode, GetSession,
+    GetSessionHandle, IsDraining, ListSessions, RenameSession, SessionInfo, SupervisorError,
 };
 use openbot_core::{
-    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, SessionId,
-    SessionSpec, TraceId, TurnId,
+    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, ProjectId,
+    ProjectRecord, SessionId, SessionOwner, SessionSpec, TraceId, TurnId,
 };
 use openbot_model::ContentPart;
 use openbot_store::ConversationMessage;
@@ -32,6 +32,22 @@ use crate::sse;
 use crate::state::GatewayState;
 use crate::ui::UI_HTML;
 
+#[path = "routes/projects.rs"]
+mod projects;
+
+#[path = "routes/bots.rs"]
+mod bots_api;
+
+#[path = "routes/bot_threads.rs"]
+mod bot_threads;
+
+use bot_threads::{bot_thread_events, bot_thread_message, bot_thread_messages, bot_thread_stop};
+use bots_api::{bot_memory, create_bot, delete_bot, get_bot, get_bot_card, list_bots};
+use projects::{create_project, delete_project, get_project, list_projects};
+
+const MAX_SESSION_NAME_CHARS: usize = 120;
+const MAX_PROJECT_NAME_CHARS: usize = 80;
+
 /// 组装网关 Router。
 pub fn router(state: GatewayState) -> Router {
     Router::new()
@@ -39,7 +55,31 @@ pub fn router(state: GatewayState) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/api/sessions", get(list_sessions).post(create_session))
-        .route("/api/sessions/{session_id}", get(get_session))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route(
+            "/api/projects/{project_id}",
+            get(get_project).delete(delete_project),
+        )
+        .route("/api/bots", get(list_bots).post(create_bot))
+        .route("/api/bots/{bot_id}", get(get_bot).delete(delete_bot))
+        .route("/api/bots/{bot_id}/card", get(get_bot_card))
+        .route("/api/bots/{bot_id}/memory", get(bot_memory))
+        .route(
+            "/api/bots/{bot_id}/threads/{thread_id}/messages",
+            get(bot_thread_messages).post(bot_thread_message),
+        )
+        .route(
+            "/api/bots/{bot_id}/threads/{thread_id}/events",
+            get(bot_thread_events),
+        )
+        .route(
+            "/api/bots/{bot_id}/threads/{thread_id}/stop",
+            post(bot_thread_stop),
+        )
+        .route(
+            "/api/sessions/{session_id}",
+            get(get_session).patch(rename_session),
+        )
         .route("/api/sessions/{session_id}/messages", post(send_message))
         .route("/api/sessions/{session_id}/cancel", post(cancel))
         .route(
@@ -71,6 +111,28 @@ pub struct CreateSessionRequest {
     /// 显式远端 placement；None/空串表示本地。
     #[serde(default)]
     pub node: Option<String>,
+    /// 用户可读会话名。
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 归属项目；None 表示自由会话。
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// 创建项目请求。
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreateProjectRequest {
+    pub name: String,
+    /// 项目默认工作目录；缺省使用 server workspace。
+    #[serde(default)]
+    pub root_path: Option<PathBuf>,
+}
+
+/// session 列表过滤。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ListSessionsQuery {
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// 发消息请求。
@@ -81,6 +143,12 @@ pub struct SendMessageRequest {
     pub client_msg_id: Option<String>,
     #[serde(default)]
     pub mode: EnqueueMode,
+}
+
+/// 重命名请求体；空字符串表示清除名称。
+#[derive(Clone, Debug, Deserialize)]
+pub struct RenameSessionBody {
+    pub name: String,
 }
 
 /// 取消请求体。
@@ -176,7 +244,24 @@ async fn create_session(
         agent_id,
         request.agent_version.unwrap_or(state.default_agent.version),
     );
-    let cwd = request.cwd.unwrap_or_else(|| state.default_cwd.clone());
+    let project = match request.project_id.filter(|id| !id.trim().is_empty()) {
+        Some(project_id) => {
+            let project_id = ProjectId::from_string(project_id);
+            Some(
+                state
+                    .projects()?
+                    .get_project(&project_id)
+                    .await
+                    .map_err(map_record)?
+                    .ok_or_else(|| ApiError::bad_request("项目不存在", "刷新项目列表后重试"))?,
+            )
+        }
+        None => None,
+    };
+    let cwd = request
+        .cwd
+        .or_else(|| project.as_ref().map(|project| project.root_path.clone()))
+        .unwrap_or_else(|| state.default_cwd.clone());
     let cwd = tokio::fs::canonicalize(&cwd)
         .await
         .map_err(|_| ApiError::bad_request("工作目录不存在或不可访问", "传入一个已存在的目录"))?;
@@ -193,6 +278,26 @@ async fn create_session(
     let mut spec = SessionSpec::new(agent, cwd);
     if let Some(key) = request.client_key.filter(|key| !key.trim().is_empty()) {
         spec = spec.with_client_key(key);
+    }
+    if let Some(name) = request
+        .name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+    {
+        if name.chars().count() > MAX_SESSION_NAME_CHARS {
+            return Err(ApiError::bad_request(
+                format!("会话名过长（上限 {MAX_SESSION_NAME_CHARS} 字符）"),
+                "缩短会话名后重试",
+            ));
+        }
+        spec = spec.with_name(name);
+    }
+    if let Some(project) = project {
+        spec = spec
+            .with_project(project.id.clone())
+            .with_owner(SessionOwner::Project {
+                project_id: project.id,
+            });
     }
     let reply = if let Some(node) = request.node.filter(|node| !node.trim().is_empty()) {
         state
@@ -216,12 +321,17 @@ async fn create_session(
 
 async fn list_sessions(
     State(state): State<GatewayState>,
+    Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<Vec<SessionInfo>>, ApiError> {
-    let sessions = state
+    let mut sessions = state
         .supervisor
         .ask(ListSessions)
         .await
         .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    if let Some(project_id) = query.project_id.filter(|id| !id.trim().is_empty()) {
+        let project_id = ProjectId::from_string(project_id);
+        sessions.retain(|session| session.project_id.as_ref() == Some(&project_id));
+    }
     Ok(Json(sessions))
 }
 
@@ -238,6 +348,31 @@ async fn get_session(
         .await
         .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?
         .ok_or_else(|| ApiError::not_found(format!("会话 {session_id} 不存在")))?;
+    Ok(Json(info))
+}
+
+async fn rename_session(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<RenameSessionBody>,
+) -> Result<Json<SessionInfo>, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    let name = body.name.trim().to_owned();
+    if name.chars().count() > MAX_SESSION_NAME_CHARS {
+        return Err(ApiError::bad_request(
+            format!("会话名过长（上限 {MAX_SESSION_NAME_CHARS} 字符）"),
+            "缩短会话名后重试",
+        ));
+    }
+    let info = state
+        .supervisor
+        .ask(RenameSession {
+            session_id,
+            name: (!name.is_empty()).then_some(name),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    let info = info.result.map_err(map_supervisor)?;
     Ok(Json(info))
 }
 
@@ -584,6 +719,27 @@ fn map_session_error(error: SessionCommandError) -> ApiError {
         ),
         SessionCommandError::Internal(message) => ApiError::internal(message),
     }
+}
+
+fn map_record(error: openbot_store::RecordError) -> ApiError {
+    match error {
+        openbot_store::RecordError::Invalid(message) => {
+            ApiError::bad_request(message, "修正输入后重试")
+        }
+        openbot_store::RecordError::UnsafeSessionId(id) => {
+            ApiError::bad_request(format!("非法 session id: {id}"), "从会话列表重新选择")
+        }
+        openbot_store::RecordError::Io(message) | openbot_store::RecordError::Db(message) => {
+            ApiError::internal(message)
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 fn map_supervisor(error: SupervisorError) -> ApiError {

@@ -19,11 +19,19 @@ pub enum RecordError {
     Invalid(String),
     #[error("session id {0:?} is not a safe path component")]
     UnsafeSessionId(String),
+    #[error("sqlite error: {0}")]
+    Db(String),
 }
 
 impl From<std::io::Error> for RecordError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error.to_string())
+    }
+}
+
+impl From<rusqlite::Error> for RecordError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Db(error.to_string())
     }
 }
 

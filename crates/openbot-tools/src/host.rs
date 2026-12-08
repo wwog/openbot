@@ -120,6 +120,14 @@ pub trait ToolHost: Send + Sync {
     fn permissions_satisfied(&self, _permissions: &Value) -> bool {
         false
     }
+
+    /// 该命令是否已被当前 session 明确批准过（按前缀匹配）。
+    fn command_approved(&self, _argv: &[String]) -> bool {
+        false
+    }
+
+    /// 记录一次用户批准；后续同前缀命令不再重复审批。
+    fn approve_command(&self, _prefix: &[String]) {}
 }
 
 /// 无宿主时的统一错误；模型能看到“这个部署没接该能力”。

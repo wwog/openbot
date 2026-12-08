@@ -12,6 +12,9 @@ use openbot_core::{
     TurnErrorKind, TurnOutcome, TurnState,
 };
 use openbot_model::{ModelResponse, ModelToolCall, StopReason};
+use openbot_tools::command_safety::{
+    CommandSafety, assess_exec_command, exec_command_argv, is_dangerous_command,
+};
 use openbot_tools::{ToolContext, ToolOutput};
 
 use crate::agent::ResolvedAgent;
@@ -221,9 +224,18 @@ impl TurnWorker {
                 Err(_) => serde_json::Value::Null,
             };
             let tool = self.agent.tools.get(&call.name);
-            let risk = tool
+            let command_argv = (call.name == "exec_command")
+                .then(|| exec_command_argv(&args))
+                .flatten();
+            let mut risk = tool
                 .as_ref()
                 .map_or(RiskLevel::High, |tool| tool.risk(&args));
+            if command_argv
+                .as_ref()
+                .is_some_and(|argv| is_dangerous_command(argv).is_some())
+            {
+                risk = RiskLevel::High;
+            }
             let sandbox_mode = args
                 .get("sandbox_permissions")
                 .and_then(serde_json::Value::as_str)
@@ -249,10 +261,48 @@ impl TurnWorker {
             // 已被 session 级授权覆盖的请求不再重复审批。
             let grant_satisfied = permissions_satisfied || additional_satisfied;
             let explicit_permission_request = escalated || (additional && !additional_satisfied);
+            let command_approved = command_argv.as_ref().is_some_and(|argv| {
+                self.host
+                    .as_ref()
+                    .is_some_and(|host| host.command_approved(argv))
+            });
+            let safety = (call.name == "exec_command").then(|| {
+                assess_exec_command(&args, &self.agent.spec.tools.approval, command_approved)
+            });
+            // 危险命令在 approval=never 下直接拒绝；不进入审批，也不执行。
+            if let Some(CommandSafety::Reject { reason }) = &safety {
+                let output = ToolOutput::error(format!("command rejected: {reason}"));
+                self.report(WorkerReport::ToolCallRequested {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    risk,
+                    requires_approval: false,
+                })
+                .await;
+                self.report(WorkerReport::ToolResult {
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    parts: output.parts.clone(),
+                    is_error: true,
+                    duration_ms: 0,
+                    truncated: false,
+                })
+                .await;
+                self.history.push(openbot_model::ModelItem::ToolResult {
+                    tool_call_id: call.id,
+                    parts: output.parts,
+                    is_error: true,
+                });
+                continue;
+            }
             let mut requires_approval = self.agent.spec.tools.approval.requires(&call.name, risk)
                 || (permissions_request && !permissions_satisfied)
                 || call.name == "request_user_input"
                 || explicit_permission_request;
+            if matches!(safety, Some(CommandSafety::AutoApprove)) && !explicit_permission_request {
+                requires_approval = false;
+            }
             if grant_satisfied && self.agent.spec.tools.approval != ApprovalPolicy::Always {
                 requires_approval = false;
             }
@@ -297,6 +347,26 @@ impl TurnWorker {
                 let summary = summarize_arguments(&call.arguments);
                 match self.request_approval(&call, risk, summary).await {
                     Some(outcome) if outcome.decision == ApprovalDecision::Approve => {
+                        // 只缓存非危险命令；dangerous command 每次都重新询问。
+                        if let Some(argv) = &command_argv
+                            && is_dangerous_command(argv).is_none()
+                        {
+                            let prefix = args
+                                .get("prefix_rule")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .filter_map(serde_json::Value::as_str)
+                                        .map(str::to_owned)
+                                        .collect::<Vec<_>>()
+                                })
+                                .filter(|prefix| !prefix.is_empty())
+                                .unwrap_or_else(|| argv.clone());
+                            if let Some(host) = &self.host {
+                                host.approve_command(&prefix);
+                            }
+                        }
                         let started = Instant::now();
                         let output = self.execute_tool(&call, args, &parsed).await;
                         duration_ms =

@@ -120,6 +120,9 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
                         status: SessionStatus::Idle,
                         cwd: spec.cwd.clone(),
                         created_at_ms: clock.now_ms(),
+                        name: spec.name.clone(),
+                        project_id: spec.project_id.clone(),
+                        owner: spec.owner.clone(),
                         node: Some(node.clone()),
                     }),
                     other => Err(SupervisorError::Node(format!(

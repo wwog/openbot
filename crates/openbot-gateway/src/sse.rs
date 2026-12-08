@@ -8,9 +8,12 @@ use std::sync::Arc;
 
 use axum::response::sse::Event;
 use futures_util::{Stream, StreamExt, stream};
+use openbot_actors::bot::profile::{ProfileBotBus, ProfileBotEvent};
 use openbot_actors::bot::{BotBus, BotEvent};
 use openbot_actors::bus::EventBus;
-use openbot_core::{ConversationId, EventEnvelope, SessionId, SessionStreamEvent, TurnState};
+use openbot_core::{
+    BotId, ConversationId, EventEnvelope, SessionId, SessionStreamEvent, TurnState,
+};
 use openbot_store::SessionLog;
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -63,6 +66,61 @@ pub fn bot_stream(bus: BotBus, conversation: ConversationId) -> EventStream {
         next_bot,
     );
     Box::pin(live)
+}
+
+/// Profile Bot 事件流：按 `(bot_id, thread_id)` 过滤，无回放。
+#[must_use]
+pub fn profile_bot_stream(
+    bus: ProfileBotBus,
+    bot_id: BotId,
+    thread_id: ConversationId,
+) -> EventStream {
+    let live = stream::unfold(
+        ProfileLive {
+            rx: bus.subscribe(),
+            bot_id,
+            thread_id,
+            done: false,
+        },
+        next_profile_bot,
+    );
+    Box::pin(live)
+}
+
+struct ProfileLive {
+    rx: broadcast::Receiver<ProfileBotEvent>,
+    bot_id: BotId,
+    thread_id: ConversationId,
+    done: bool,
+}
+
+async fn next_profile_bot(
+    mut state: ProfileLive,
+) -> Option<(Result<Event, Infallible>, ProfileLive)> {
+    if state.done {
+        return None;
+    }
+    loop {
+        match state.rx.recv().await {
+            Ok(event)
+                if event.bot_id() == &state.bot_id && event.thread_id() == &state.thread_id =>
+            {
+                return Some((
+                    Ok(Event::default().event("bot_profile").data(encode(&event))),
+                    state,
+                ));
+            }
+            Ok(_) => continue,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                let event = Event::default()
+                    .event("lagged")
+                    .data(json!({ "skipped": skipped }).to_string());
+                state.done = true;
+                return Some((Ok(event), state));
+            }
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 struct BotLive {

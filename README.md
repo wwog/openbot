@@ -29,10 +29,10 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   server 用 `OPENBOT_CODE_MODE`/`OPENBOT_CODE_MODE_TOOLS` 注册 `exec`，嵌套工具只允许显式 allowlist，
   并复用统一 `ToolRegistry`；exec 风险为 High，一次批准覆盖脚本内调用。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
-- `openbot-actors::bot`：每 conversation 一个 BotActor；`emit_decision` 结构化路由（硬上限 2 轮）、
-  conversation→session 持久绑定、dispatch/ensure_session、显式 session 快路径。
-- `openbot-memory`：带 scope/provenance 的长期事实；recall 关键词 + 时间排序，Bot 路由自动召回，
-  `emit_decision.remember` 写入 provenance。
+- `openbot-actors::bot`：旧 `emit_decision` 路由器保留兼容；新 `profile` 运行时提供
+  BotProfile 只读 turn、发现/Session 搜索/记忆/委派/Bot-to-bot/stop。设计见 [docs/BOT.md](docs/BOT.md)。
+- `openbot-memory`：带 scope/provenance 的长期事实；recall 关键词 + 时间排序；
+  `MemoryScope::Bot` 支持 Profile Bot 自己的记忆，旧 Bot 路由用 conversation scope。
 - `openbot-a2a`：Agent Card（可选 Bearer securityScheme）、JSON-RPC `SendMessage/GetTask/CancelTask`、
   TaskStore 的 task↔turn/session/message 映射与 messageId 幂等；`SendStreamingMessage/SubscribeToTask`
   走 SSE，`id=seq`、`Last-Event-ID` 断线回放；HTTP `/.well-known/agent-card.json` + `POST /a2a`；
@@ -47,8 +47,8 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；`RegisterNode` + `EnsureSessionOnNode`
   支持显式指定远端节点创建 session（client_key 幂等，归档发送 StopSession）；远端 session 的
   enqueue/cancel/审批/查询经 `SessionHandle` 代理，durable 事件与摘要状态镜像回本地供 gateway/A2A 读取。
-- `openbot-gateway`：HTTP + SSE + 内嵌 UI；会话列表/新建、流式对话、工具卡、审批允许/拒绝、
-  会话详情（agent/status/workspace/seq/active turn），`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
+- `openbot-gateway`：HTTP + SSE + 内嵌 UI；Sessions/Bots 两个 tab：会话列表/新建、流式对话、
+  工具卡、审批允许/拒绝、Bot 创建/只读对话/停止/记忆；`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
 - `openbot-server`：组合根与可执行入口。
 - `openbot-testkit`：脚本化模型流（含挂起、错误、panic）。
 
@@ -115,14 +115,34 @@ OPENBOT_REMOTE_LEASE_MS=15000
 | `request_user_input` | 通过审批卡提问，回答写入审批 reason 并按 question id 返回 |
 | `request_permissions` | 显式申请额外 network/file_system 权限；始终走审批 |
 
-`shell` 仅保留给旧配置，不在默认工具集中。沙箱：macOS 使用 seatbelt，Linux 使用
-bubblewrap；`workspace_write` 只允许写 cwd、`OPENBOT_WRITABLE_ROOTS` 和临时目录，
-网络默认关闭。`danger_full_access` 必须在配置中显式选择，`exec_command` 的
-`sandbox_permissions=require_escalated` 也会先经过审批。
+`shell` 仅保留给旧配置，不在默认工具集中。沙箱按平台引入独立 crate：
+
+- macOS：`openbot-sandbox-mac`，Seatbelt（策略与 codex `.sbpl` 同源）；
+- Linux：`openbot-sandbox-linux`，bubblewrap + Landlock/seccomp helper（bwrap 缺失时用 helper）；
+- Windows：`openbot-sandbox-win`，MXC 优先；未启用 `mxc` feature 或 probe 失败时退到
+  AppContainer 后备。
+
+`workspace_write` 只允许写 cwd、`OPENBOT_WRITABLE_ROOTS` 和临时目录，网络默认关闭。
+`danger_full_access` 必须在配置中显式选择，`exec_command` 的
+`sandbox_permissions=require_escalated` 也会先经过审批。命令安全移植 codex 白名单：
+只读命令可自动批准；`rm -f`、`find -delete`、`git` 等永不自动批准；用户批准过的
+非危险命令前缀在 session 内复用。
 
 网络授权：`OPENBOT_NETWORK=1` 且 `OPENBOT_NETWORK_ALLOW` 非空时，子进程环境被注入
 `HTTP(S)_PROXY`，seatbelt 只放行到本机代理端口；代理按 allowlist 放行 CONNECT/HTTP，
 DNS 和直连被拒绝。allowlist 为空表示全网络。Linux 的 allowlist 代理尚未实现，会 fail closed。
+
+会话目录使用 SQLite（`data/openbot.db`），事件仍是每 session JSONL。SQLite 只存
+id/name/project/status/spec，启动不再扫目录；旧版 `record.json` 会自动导入。项目 API：
+
+```text
+POST   /api/projects                    创建项目（name + 可选 root_path）
+GET    /api/projects                    项目列表
+GET    /api/projects/{id}               项目详情
+DELETE /api/projects/{id}               删除项目（session 变为自由会话）
+POST   /api/sessions                    name/project_id 可选；cwd 缺省用项目根目录
+GET    /api/sessions?project_id=...     按项目过滤
+```
 
 MCP server 配置示例（`OPENBOT_MCP_SERVERS` 是 JSON 数组，工具名进入 `OPENBOT_TOOLS`）：
 
@@ -179,13 +199,25 @@ cargo run --release -p openbot-core --example bench
 POST   /api/sessions                                 创建/复用会话
 GET    /api/sessions                                 会话列表
 GET    /api/sessions/{id}                            会话摘要
+PATCH  /api/sessions/{id}                            重命名（空串清除）
 POST   /api/sessions/{id}/messages                   入队用户消息
 POST   /api/sessions/{id}/cancel                     取消 active/queued turn
 POST   /api/sessions/{id}/approvals/{approval_id}    允许/拒绝工具
 GET    /api/sessions/{id}/events?from_seq=N          SSE（durable/ephemeral/lagged）
-POST   /api/bots/{conversation}/messages             Bot 路由（可带 session_id 快路径）
-GET    /api/bots/{conversation}/messages?limit=N     最近 Bot 消息
-GET    /api/bots/{conversation}/events               BotEvent SSE（live）
+POST   /api/bots/{conversation}/messages             [deprecated] 旧 Bot 路由
+GET    /api/bots/{conversation}/messages?limit=N     [deprecated] 旧 Bot 消息
+GET    /api/bots/{conversation}/events               [deprecated] 旧 BotEvent SSE
+GET    /api/bots                                     Bot Profile 列表
+POST   /api/bots                                    创建 Bot Profile
+GET    /api/bots/{bot_id}                           读取 Bot Profile
+DELETE /api/bots/{bot_id}                           删除 Bot
+GET    /api/bots/{bot_id}/card                      发现卡
+GET    /api/bots/{bot_id}/memory?query=&limit=N     读取 Bot 记忆
+GET    /api/bots/{bot_id}/threads/{thread_id}/messages  线程消息
+POST   /api/bots/{bot_id}/threads/{thread_id}/messages  发消息（202 Accepted）
+GET    /api/bots/{bot_id}/threads/{thread_id}/events    Profile Bot SSE
+POST   /api/bots/{bot_id}/threads/{thread_id}/stop      停当前 turn
+# 旧 conversation 路由保留为 deprecated 兼容路径；M10.5 UI 迁移后移除。
 GET    /.well-known/agent-card.json                  A2A Agent Card
 POST   /a2a                                          JSON-RPC（流式方法返回 SSE，支持 Last-Event-ID）
 GET    /healthz /readyz
@@ -235,8 +267,11 @@ crates/
   openbot-core      纯数据 + turn 状态机
   openbot-model     协议中立类型
   openbot-model-grok grok sampler 适配
-  openbot-store     日志/目录持久化
-  openbot-tools     工具契约与内置工具
+  openbot-store     JSONL 事件日志 + SQLite 目录/项目
+  openbot-sandbox-mac   macOS Seatbelt 沙箱
+  openbot-sandbox-linux Linux bwrap + Landlock/seccomp helper
+  openbot-sandbox-win   Windows MXC + AppContainer 后备
+  openbot-tools     工具契约、内置工具、命令安全评估
   openbot-memory    长期记忆 + provenance
   openbot-a2a       Agent Card + JSON-RPC + TaskStore
   openbot-mcp        MCP stdio client + tool catalog

@@ -9,6 +9,7 @@ description = "Session log and record stores for OpenBot"
 [dependencies]
 openbot-core = { workspace = true }
 openbot-model = { workspace = true }
+rusqlite = { version = "0.43", features = ["bundled"] }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -17,8 +17,8 @@ use openbot_memory::MemoryStoreMemory;
 use openbot_server::A2aConfig;
 use openbot_server::compose_with;
 use openbot_store::{
-    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
-    SessionLog, SessionRecordStore,
+    InMemoryBotRegistry, MemoryBindingStore, MemoryConversationStore, MemorySessionLog,
+    MemorySessionRecordStore, SessionLog, SessionRecordStore,
 };
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -92,12 +92,14 @@ async fn start(
         )],
     };
     let bus = EventBus::default();
+    let bot_registry: openbot_store::SharedBotRegistry = Arc::new(InMemoryBotRegistry::new());
     let app = compose_with(
         spec,
         Arc::new(providers),
         Arc::new(tools),
         log,
         records,
+        Arc::new(openbot_store::MemoryProjectStore::new()),
         bus.clone(),
         cwd,
         SessionConfig {
@@ -120,6 +122,7 @@ async fn start(
                 "0.1.0",
             ),
         },
+        Some(bot_registry),
     )
     .await
     .expect("compose");
@@ -695,6 +698,137 @@ async fn a2a_streaming_over_http_and_last_event_id_reconnect() {
         .expect("resume");
     let resumed = read_sse_until(response, "\"state\":\"TASK_STATE_COMPLETED\"").await;
     assert!(resumed.contains("a2a streamed answer"), "{resumed}");
+}
+
+#[tokio::test]
+async fn bot_profiles_crud_through_server_composition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        Vec::new(),
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(url(&server, "/api/bots"))
+        .json(&json!({
+            "name": "Server Bot",
+            "soul": "You are reachable over HTTP.",
+            "description": "A bot created through the server composition.",
+            "level": 2
+        }))
+        .send()
+        .await
+        .expect("create");
+    assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+    let created: Value = response.json().await.expect("created json");
+    let bot_id = created["profile"]["id"]
+        .as_str()
+        .expect("bot id")
+        .to_owned();
+
+    let response = client
+        .get(url(&server, &format!("/api/bots/{bot_id}")))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let fetched: Value = response.json().await.expect("fetched json");
+    assert_eq!(fetched["profile"]["name"], "Server Bot");
+
+    let response = client
+        .get(url(&server, "/api/bots"))
+        .send()
+        .await
+        .expect("list");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let listed: Value = response.json().await.expect("listed json");
+    assert_eq!(listed.as_array().expect("array").len(), 1);
+
+    let response = client
+        .delete(url(&server, &format!("/api/bots/{bot_id}")))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn profile_bot_thread_runs_through_server_composition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        vec![FakeExchange::completed(response_with_text(
+            "hello over http",
+        ))],
+        ApprovalPolicy::Never,
+        dir.path().to_path_buf(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    let response = client
+        .post(url(&server, "/api/bots"))
+        .json(&json!({
+            "name": "HTTP Thread Bot",
+            "soul": "You answer over HTTP.",
+            "description": "A bot used by the thread e2e.",
+            "level": 1
+        }))
+        .send()
+        .await
+        .expect("create");
+    assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+    let created: Value = response.json().await.expect("created json");
+    let bot_id = created["profile"]["id"]
+        .as_str()
+        .expect("bot id")
+        .to_owned();
+
+    let response = client
+        .post(url(
+            &server,
+            &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        ))
+        .json(&json!({ "text": "hi" }))
+        .send()
+        .await
+        .expect("message");
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    let accepted: Value = response.json().await.expect("accepted json");
+    assert!(accepted["turn_id"].as_str().is_some());
+
+    let mut messages = Value::Null;
+    for _ in 0..100 {
+        let response = client
+            .get(url(
+                &server,
+                &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+            ))
+            .send()
+            .await
+            .expect("messages");
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        messages = response.json().await.expect("messages json");
+        if messages.as_array().map_or(0, |values| values.len()) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rows = messages.as_array().expect("array");
+    assert!(
+        rows.iter()
+            .any(|row| row["role"] == "user" && row["text"] == "hi")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["role"] == "bot" && row["text"] == "hello over http")
+    );
 }
 
 async fn read_sse_until(response: reqwest::Response, needle: &str) -> String {

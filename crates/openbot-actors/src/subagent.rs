@@ -52,6 +52,8 @@ pub struct ActorToolHost {
     log: Arc<dyn SessionLog>,
     children: Mutex<HashMap<String, ChildAgent>>,
     grants: Mutex<GrantedPermissions>,
+    /// 用户在当前 session 明确批准过的命令前缀；只做自动批准提示，不是安全边界。
+    approved_commands: Mutex<Vec<Vec<String>>>,
 }
 
 impl ActorToolHost {
@@ -76,6 +78,7 @@ impl ActorToolHost {
             log,
             children: Mutex::new(HashMap::new()),
             grants: Mutex::new(GrantedPermissions::default()),
+            approved_commands: Mutex::new(Vec::new()),
         }
     }
 
@@ -457,6 +460,31 @@ impl ToolHost for ActorToolHost {
                 .extend(grants.readable.iter().cloned());
         }
         security
+    }
+
+    fn command_approved(&self, argv: &[String]) -> bool {
+        let approved = self
+            .approved_commands
+            .lock()
+            .expect("approved commands poisoned");
+        approved.iter().any(|prefix| {
+            !prefix.is_empty()
+                && prefix.len() <= argv.len()
+                && prefix.iter().zip(argv.iter()).all(|(a, b)| a == b)
+        })
+    }
+
+    fn approve_command(&self, prefix: &[String]) {
+        if prefix.is_empty() {
+            return;
+        }
+        let mut approved = self
+            .approved_commands
+            .lock()
+            .expect("approved commands poisoned");
+        if !approved.iter().any(|existing| existing == prefix) {
+            approved.push(prefix.to_vec());
+        }
     }
 
     fn permissions_satisfied(&self, permissions: &serde_json::Value) -> bool {

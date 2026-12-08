@@ -13,7 +13,8 @@ pub(crate) fn retry_after_or_backoff(
     retry_after: Option<Duration>,
 ) -> Duration {
     match retry_after.filter(|delay| !delay.is_zero()) {
-        Some(delay) => jitter_backoff(delay.min(MAX_RETRY_BACKOFF)),
+        // 抖动后再 clamp：MAX 是硬上限，不能因为 ±20% jitter 突破。
+        Some(delay) => jitter_backoff(delay.min(MAX_RETRY_BACKOFF)).min(MAX_RETRY_BACKOFF),
         None => exponential_backoff(attempt, base_ms),
     }
 }
@@ -21,7 +22,7 @@ pub(crate) fn retry_after_or_backoff(
 fn exponential_backoff(attempt: u32, base_ms: u64) -> Duration {
     let shift = attempt.saturating_sub(1).min(7);
     let base = base_ms.max(1).saturating_mul(1_u64 << shift);
-    jitter_backoff(Duration::from_millis(base).min(MAX_RETRY_BACKOFF))
+    jitter_backoff(Duration::from_millis(base).min(MAX_RETRY_BACKOFF)).min(MAX_RETRY_BACKOFF)
 }
 
 /// ±20% 抖动；用进程内序号与线程 id 打散并发重试，无需额外随机源依赖。

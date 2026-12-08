@@ -36,6 +36,8 @@ pub(crate) struct ExecSession {
     drained: Notify,
     /// 会话存活期间必须保持代理；Drop 时自动取消。
     _network: Option<crate::net_proxy::NetworkProxy>,
+    /// 启动时使用的沙箱后端；write_stdin 的拒绝提示需要它。
+    pub(crate) backend: openbot_core::SandboxType,
 }
 
 impl ExecSession {
@@ -44,6 +46,7 @@ impl ExecSession {
         stdin: Option<SessionStdin>,
         max_bytes: usize,
         network: Option<crate::net_proxy::NetworkProxy>,
+        backend: openbot_core::SandboxType,
     ) -> Self {
         Self {
             id: next_session_id(),
@@ -58,6 +61,7 @@ impl ExecSession {
             readers: AtomicUsize::new(0),
             drained: Notify::new(),
             _network: network,
+            backend,
         }
     }
 
@@ -105,6 +109,7 @@ pub(crate) fn kill_tree(session: &ExecSession) {
 }
 
 fn kill_child_tree(child: &mut Child) {
+    #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: kill 只接受进程组 id 和信号，不会解引用内存。
         unsafe {

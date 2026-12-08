@@ -1,6 +1,9 @@
+//! 命令沙箱集成测试：workdir 边界、seatbelt 包装、danger_full_access 直通。
+//! 策略文本/glob 细节由 openbot-sandbox-* 自己的测试覆盖。
+
 use std::path::Path;
 
-use openbot_core::{SandboxMode, SecurityProfile};
+use openbot_core::{SandboxMode, SandboxNetwork, SecurityProfile};
 
 use super::*;
 
@@ -30,11 +33,14 @@ fn macos_workspace_write_wraps_with_seatbelt() {
         &ctx,
         &["/bin/sh".into(), "-c".into(), "true".into()],
         dir.path(),
-        NetworkMode::None,
+        SandboxNetwork::Disabled,
         false,
     )
     .expect("wrap");
-    assert_eq!(command.as_std().get_program(), "/usr/bin/sandbox-exec");
+    assert_eq!(
+        command.command.as_std().get_program(),
+        "/usr/bin/sandbox-exec"
+    );
 }
 
 #[test]
@@ -48,35 +54,9 @@ fn danger_full_access_does_not_wrap() {
         &ctx,
         &["/bin/echo".into(), "hi".into()],
         dir.path(),
-        NetworkMode::None,
+        SandboxNetwork::Disabled,
         false,
     )
     .expect("wrap");
-    assert_eq!(command.as_std().get_program(), "/bin/echo");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn glob_supports_braces_classes_and_subtree() {
-    let regex = regex_lite::Regex::new(&glob_to_regex("~/.aws/{credentials,config}").unwrap())
-        .expect("regex");
-    let home = std::env::var("HOME").expect("HOME");
-    assert!(regex.is_match(&format!("{home}/.aws/credentials")));
-    assert!(regex.is_match(&format!("{home}/.aws/config")));
-    assert!(!regex.is_match(&format!("{home}/.aws/other")));
-
-    let regex =
-        regex_lite::Regex::new(&glob_to_regex("/repo/**/.ssh/id_?*").unwrap()).expect("regex");
-    assert!(regex.is_match("/repo/.ssh/id_rsa"));
-    assert!(regex.is_match("/repo/a/b/.ssh/id_ed25519"));
-    assert!(!regex.is_match("/repo/a/b/.ssh/known_hosts"));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn literal_glob_denies_the_whole_subtree() {
-    let regex = regex_lite::Regex::new(&glob_to_regex("/secret").unwrap()).expect("regex");
-    assert!(regex.is_match("/secret"));
-    assert!(regex.is_match("/secret/a/b"));
-    assert!(!regex.is_match("/secretary"));
+    assert_eq!(command.command.as_std().get_program(), "/bin/echo");
 }

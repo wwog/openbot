@@ -54,7 +54,15 @@
   #status { color: var(--muted); font-size: 12px; margin-left: auto; }
   #status.busy { color: var(--accent); }
   #status.error { color: var(--danger); }
-  #messages { flex: 1; overflow: auto; padding: 20px 18px 28px; scroll-behavior: smooth; }
+  #messages, #bot-messages { flex: 1; overflow: auto; padding: 20px 18px 28px; scroll-behavior: smooth; }
+  .tabs { display: flex; gap: 6px; padding: 0 10px 8px; }
+  .tab { flex: 1; padding: 6px 8px; font-size: 12px; }
+  .tab.active { background: #202838; border-color: #31405d; }
+  .bot-form { display: grid; gap: 8px; padding: 16px; }
+  .bot-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+  .bot-form input, .bot-form select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; }
+  .bot-form .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .bot-meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
   .empty { color: var(--muted); max-width: 520px; margin: 10vh auto; text-align: center; }
   .empty h2 { color: var(--text); }
   .msg { max-width: 860px; margin: 0 auto 14px; }
@@ -130,10 +138,16 @@
     <header>
       <div class="brand">OpenBot <small>SDK</small></div>
       <button id="new-session" class="primary" title="创建新会话" data-testid="new-session">＋</button>
+      <button id="new-bot" class="primary" title="创建新 Bot" data-testid="new-bot" hidden>＋</button>
     </header>
+    <div class="tabs">
+      <button id="tab-sessions" class="tab active" data-testid="tab-sessions">Sessions</button>
+      <button id="tab-bots" class="tab" data-testid="tab-bots">Bots</button>
+    </div>
     <div class="sessions" id="sessions" data-testid="session-list"></div>
+    <div class="sessions" id="bots" data-testid="bot-list" hidden></div>
   </aside>
-  <main>
+  <main id="session-main">
     <header>
       <div id="title" data-testid="session-title">未选择会话</div>
       <div class="header-actions">
@@ -156,6 +170,29 @@
       <div class="hint" id="hint">工具执行、审批与取消都通过 SSE 实时反馈。</div>
     </footer>
   </main>
+  <main id="bot-main" hidden>
+    <header>
+      <div id="bot-title" data-testid="bot-title">未选择 Bot</div>
+      <div class="header-actions">
+        <div id="bot-status" data-testid="bot-status">空闲</div>
+        <button id="bot-memory" data-testid="bot-memory" disabled>记忆</button>
+        <button id="bot-stop" class="danger" data-testid="bot-stop" disabled>停止</button>
+      </div>
+    </header>
+    <div id="bot-messages" data-testid="bot-messages">
+      <div class="empty" id="bot-empty">
+        <h2>Bot tab</h2>
+        <p>左侧选择或创建一个 Bot。Bot 只读工具：发现、Session 搜索、记忆、委派与 Bot-to-bot。</p>
+      </div>
+    </div>
+    <footer>
+      <div class="composer">
+        <textarea id="bot-input" rows="1" placeholder="和 Bot 对话，Enter 发送" data-testid="bot-input" disabled></textarea>
+        <button id="bot-send" class="primary" data-testid="bot-send" disabled>发送</button>
+      </div>
+      <div class="hint" id="bot-hint">Bot 回复、工具调用与停止状态通过 SSE 实时反馈。</div>
+    </footer>
+  </main>
 </div>
 <dialog id="details-dialog" data-testid="session-details">
   <form method="dialog" class="details-head">
@@ -172,6 +209,30 @@
     <dt>最新 seq</dt><dd id="detail-seq" data-testid="detail-seq">0</dd>
     <dt>活动 turn</dt><dd id="detail-turn" data-testid="detail-turn">无</dd>
   </dl>
+</dialog>
+<dialog id="bot-dialog" data-testid="bot-dialog">
+  <form method="dialog" class="details-head">
+    <strong>创建 Bot</strong>
+    <button value="close" data-testid="bot-dialog-close">关闭</button>
+  </form>
+  <div class="bot-form">
+    <label>名称<input id="bot-name" data-testid="bot-name" placeholder="Researcher"></label>
+    <label>发现卡描述（≤200 字）<input id="bot-description" data-testid="bot-description" placeholder="A careful researcher."></label>
+    <label>Soul<textarea id="bot-soul" data-testid="bot-soul" rows="3" placeholder="You are a careful researcher."></textarea></label>
+    <div class="row">
+      <label>Level<input id="bot-level" data-testid="bot-level" type="number" min="0" value="0"></label>
+      <label>Scope<input id="bot-scope" data-testid="bot-scope" value="default"></label>
+    </div>
+    <label>Visibility
+      <select id="bot-visibility" data-testid="bot-visibility">
+        <option value="">按 scope 默认</option>
+        <option value="public">public</option>
+        <option value="scope">scope</option>
+        <option value="private">private</option>
+      </select>
+    </label>
+    <button id="bot-create" type="button" class="primary" data-testid="bot-create">创建</button>
+  </div>
 </dialog>
 <script>
 (() => {
@@ -239,9 +300,10 @@
       const button = el('button', 'session');
       button.dataset.testid = 'session-item';
       button.dataset.sessionId = session.session_id;
-      button.append(el('div', null, `会话 ${session.session_id.slice(-8)}`));
+      button.append(el('div', null, session.name || `会话 ${session.session_id.slice(-8)}`));
       const node = session.node ? ` · ${session.node}` : '';
-      button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}${node}`));
+      const project = session.project_id ? ` · ${session.project_id.slice(-6)}` : '';
+      button.append(el('div', 'meta', `${session.agent.id}/v${session.agent.version} · ${session.status}${project}${node}`));
       if (session.session_id === state.sessionId) button.classList.add('active');
       button.onclick = () => selectSession(session.session_id);
       box.append(button);
@@ -659,7 +721,253 @@
     }
   }
 
+  // ---- Bot tab ----
+  const botState = {
+    bots: [],
+    botId: null,
+    threadId: null,
+    es: null,
+  };
+
+  const botStatus = (text, kind) => {
+    $('bot-status').textContent = text;
+    $('bot-status').className = kind || '';
+  };
+  const botScroll = () => {
+    const el = $('bot-messages');
+    el.scrollTop = el.scrollHeight;
+  };
+  const botNote = (text) => {
+    $('bot-messages').append(el('div', 'note', text));
+    botScroll();
+  };
+  const botBubble = (role, text) => {
+    const wrap = el('div', `msg ${role === 'user' ? 'user' : ''}`);
+    wrap.append(el('div', 'bubble', text));
+    $('bot-messages').append(wrap);
+    botScroll();
+  };
+  const botTool = (name, args) => {
+    const box = el('div', 'tool');
+    const head = el('div', 'head');
+    head.append(el('span', 'name', name));
+    head.append(el('span', null, 'tool call'));
+    box.append(head);
+    box.append(el('pre', null, short(args)));
+    $('bot-messages').append(box);
+    botScroll();
+  };
+
+  async function loadBots() {
+    try {
+      botState.bots = await api('/api/bots');
+      renderBots(botState.bots);
+      return botState.bots;
+    } catch (error) {
+      botStatus(`Bot 列表失败：${error.message}`, 'error');
+      return [];
+    }
+  }
+
+  function renderBots(bots) {
+    const box = $('bots');
+    box.textContent = '';
+    if (!bots.length) {
+      box.append(el('div', 'session', '还没有 Bot，点击 ＋ 创建'));
+      return;
+    }
+    for (const record of bots) {
+      const profile = record.profile;
+      const button = el('button', 'session');
+      button.dataset.botId = profile.id;
+      button.append(el('div', null, profile.name));
+      button.append(el('div', 'bot-meta', `L${profile.level} · ${profile.visibility} · ${profile.scope}`));
+      button.onclick = () => selectBot(profile.id);
+      box.append(button);
+    }
+  }
+
+  async function selectBot(botId) {
+    botState.es?.close();
+    botState.botId = botId;
+    botState.threadId = `ui_${botId}`;
+    $('bot-title').textContent = botId;
+    $('bot-empty')?.remove();
+    $('bot-messages').textContent = '';
+    botStatus('加载中…', 'busy');
+    try {
+      const messages = await api(`/api/bots/${encodeURIComponent(botId)}/threads/${encodeURIComponent(botState.threadId)}/messages?limit=50`);
+      for (const message of messages) {
+        botBubble(message.role === 'user' ? 'user' : 'bot', message.text);
+      }
+      connectBotEvents();
+      $('bot-input').disabled = false;
+      $('bot-send').disabled = false;
+      $('bot-stop').disabled = false;
+      $('bot-memory').disabled = false;
+      botStatus('空闲');
+    } catch (error) {
+      botStatus(`加载失败：${error.message}`, 'error');
+    }
+  }
+
+  function connectBotEvents() {
+    if (!botState.botId || !botState.threadId) return;
+    botState.es?.close();
+    const url = `/api/bots/${encodeURIComponent(botState.botId)}/threads/${encodeURIComponent(botState.threadId)}/events`;
+    const es = new EventSource(url);
+    botState.es = es;
+    es.addEventListener('bot_profile', (event) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch { return; }
+      switch (data.type) {
+        case 'accepted':
+          botStatus(`已入队（位置 ${data.queue_position}）`, 'busy');
+          break;
+        case 'thinking':
+          botStatus(`思考中（step ${data.step}）`, 'busy');
+          break;
+        case 'tool_call':
+          botTool(data.name, data.arguments);
+          botStatus(`调用 ${data.name}…`, 'busy');
+          break;
+        case 'tool_result':
+          botNote(`${data.name}${data.is_error ? ' 失败' : ' 完成'}：${short(data.output, 800)}`);
+          break;
+        case 'reply':
+          botBubble('bot', data.text);
+          botStatus('空闲');
+          break;
+        case 'dispatched':
+          botNote(`已派发 Session ${data.session_id}`);
+          break;
+        case 'stopped':
+          botNote(`已停止：${data.reason}`);
+          botStatus('已停止');
+          break;
+        case 'parent_stopped':
+          botNote(`上游 turn ${data.parent_turn_id} 已停止`);
+          break;
+        case 'failed':
+          botNote(`失败：${data.message}`);
+          botStatus('失败', 'error');
+          break;
+        default:
+          break;
+      }
+    });
+    es.onerror = () => botStatus('SSE 断开，等待重连…', 'error');
+  }
+
+  async function createBot() {
+    const name = $('bot-name').value.trim();
+    const description = $('bot-description').value.trim();
+    const soul = $('bot-soul').value.trim();
+    if (!name || !description || !soul) {
+      botStatus('名称、描述、soul 都不能为空', 'error');
+      return;
+    }
+    const payload = {
+      name,
+      description,
+      soul,
+      level: Number($('bot-level').value) || 0,
+      scope: $('bot-scope').value.trim() || 'default',
+    };
+    const visibility = $('bot-visibility').value;
+    if (visibility) payload.visibility = visibility;
+    try {
+      const created = await api('/api/bots', { method: 'POST', body: JSON.stringify(payload) });
+      $('bot-dialog').close();
+      await loadBots();
+      await selectBot(created.profile.id);
+    } catch (error) {
+      botStatus(`创建失败：${error.message}`, 'error');
+    }
+  }
+
+  async function botSend() {
+    const input = $('bot-input');
+    const text = input.value.trim();
+    if (!text || !botState.botId || !botState.threadId) return;
+    input.value = '';
+    input.style.height = '';
+    botBubble('user', text);
+    $('bot-send').disabled = true;
+    try {
+      await api(`/api/bots/${encodeURIComponent(botState.botId)}/threads/${encodeURIComponent(botState.threadId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      botStatus('已入队，等待 Bot…', 'busy');
+    } catch (error) {
+      botNote(`发送失败：${error.message}`);
+      botStatus('发送失败', 'error');
+    } finally {
+      $('bot-send').disabled = false;
+    }
+  }
+
+  async function botStop() {
+    if (!botState.botId || !botState.threadId) return;
+    try {
+      const ack = await api(`/api/bots/${encodeURIComponent(botState.botId)}/threads/${encodeURIComponent(botState.threadId)}/stop`, {
+        method: 'POST',
+        body: JSON.stringify({ stop_derived_sessions: true }),
+      });
+      botStatus(ack.stopped ? '已停止当前 turn' : '没有可停止的 turn');
+    } catch (error) {
+      botStatus(`停止失败：${error.message}`, 'error');
+    }
+  }
+
+  async function botMemory() {
+    if (!botState.botId) return;
+    try {
+      const facts = await api(`/api/bots/${encodeURIComponent(botState.botId)}/memory?limit=20`);
+      if (!facts.length) {
+        botNote('这个 Bot 还没有记忆');
+        return;
+      }
+      botNote(`记忆（${facts.length} 条）：`);
+      for (const fact of facts) botNote(`- ${fact.text}`);
+    } catch (error) {
+      botStatus(`读取记忆失败：${error.message}`, 'error');
+    }
+  }
+
+  function setTab(tab) {
+    const bots = tab === 'bots';
+    $('sessions').hidden = bots;
+    $('bots').hidden = !bots;
+    $('new-session').hidden = bots;
+    $('new-bot').hidden = !bots;
+    $('session-main').hidden = bots;
+    $('bot-main').hidden = !bots;
+    $('tab-sessions').classList.toggle('active', !bots);
+    $('tab-bots').classList.toggle('active', bots);
+    if (bots) loadBots();
+  }
+
   $('new-session').onclick = createSession;
+  $('tab-sessions').onclick = () => setTab('sessions');
+  $('tab-bots').onclick = () => setTab('bots');
+  $('new-bot').onclick = () => $('bot-dialog').showModal();
+  $('bot-create').onclick = createBot;
+  $('bot-send').onclick = botSend;
+  $('bot-stop').onclick = botStop;
+  $('bot-memory').onclick = botMemory;
+  $('bot-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      botSend();
+    }
+  });
+  $('bot-input').addEventListener('input', (event) => {
+    const el = event.target;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  });
   $('send').onclick = send;
   $('cancel').onclick = cancel;
   $('details-open').onclick = () => {

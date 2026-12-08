@@ -26,14 +26,16 @@ use openbot_gateway::{BotGateway, GatewayState, router};
 use openbot_memory::FileMemoryStore;
 use openbot_skills::SkillIndex;
 use openbot_store::{
-    FileBindingStore, FileConversationStore, FileSessionLog, FileSessionRecordStore, SessionLog,
-    SessionRecordStore,
+    FileBindingStore, FileConversationStore, FileSessionLog, FileSessionRecordStore, ProjectStore,
+    SessionLog, SessionRecordStore, SharedBotRegistry, SqliteStore,
 };
 use openbot_tools::ToolRegistry;
 
 use crate::config::ServerConfig;
 use crate::mcp_tools::McpStartupReport;
-use crate::providers::{ProviderError, build_agent, build_bot_spec, build_tools};
+use crate::providers::{
+    ProviderError, build_agent, build_bot_spec, build_default_bot_profile, build_tools,
+};
 
 /// 组装完成的服务器组件；bin 只需要 router。
 pub struct ServerApp {
@@ -80,8 +82,44 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         .await
         .map_err(|error| ServerError::DataDir(error.to_string()))?;
     let log: Arc<dyn SessionLog> = Arc::new(FileSessionLog::new(&config.data_dir));
-    let records: Arc<dyn SessionRecordStore> =
-        Arc::new(FileSessionRecordStore::new(&config.data_dir));
+    // 事件仍在 JSONL；SQLite 只做目录/名称/项目索引，避免启动扫目录。
+    let store = Arc::new(
+        SqliteStore::open(config.data_dir.join("openbot.db"))
+            .map_err(|error| ServerError::Records(error.to_string()))?,
+    );
+    // 一次性导入旧版 record.json；已有 id 不覆盖。
+    for legacy in FileSessionRecordStore::new(&config.data_dir)
+        .list()
+        .await
+        .map_err(|error| ServerError::Records(error.to_string()))?
+    {
+        if store
+            .get(&legacy.id)
+            .await
+            .map_err(|error| ServerError::Records(error.to_string()))?
+            .is_none()
+        {
+            store
+                .put(&legacy)
+                .await
+                .map_err(|error| ServerError::Records(error.to_string()))?;
+        }
+    }
+    let records: Arc<dyn SessionRecordStore> = store.clone();
+    let projects: Arc<dyn ProjectStore> = store.clone();
+    let bot_registry: SharedBotRegistry = store;
+    let default_bot = build_default_bot_profile(config, agent.agent_ref());
+    if bot_registry
+        .get(&default_bot.id)
+        .await
+        .map_err(|error| ServerError::Records(error.to_string()))?
+        .is_none()
+    {
+        bot_registry
+            .register(default_bot)
+            .await
+            .map_err(|error| ServerError::Records(error.to_string()))?;
+    }
     let card = agent_card(
         "OpenBot",
         "OpenBot coding agent",
@@ -122,12 +160,14 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         Arc::new(built_tools.registry),
         log,
         records,
+        projects,
         EventBus::default(),
         config.workspace.clone(),
         session_config(config),
         bots,
         config.admin_token.clone(),
         a2a,
+        Some(bot_registry),
     )
     .await
     .map(|mut app| {
@@ -145,12 +185,14 @@ pub async fn compose_with(
     tools: Arc<ToolRegistry>,
     log: Arc<dyn SessionLog>,
     records: Arc<dyn SessionRecordStore>,
+    projects: Arc<dyn ProjectStore>,
     bus: EventBus,
     default_cwd: PathBuf,
     session: SessionConfig,
     bots: SupervisorBots,
     admin_token: Option<String>,
     a2a: A2aConfig,
+    bot_registry: Option<SharedBotRegistry>,
 ) -> Result<ServerApp, ServerError> {
     let initial_records = records
         .list()
@@ -165,6 +207,7 @@ pub async fn compose_with(
         .unwrap_or_else(|| BotId::from_string("router"));
     let bot_bus = bots.bus.clone();
     let bot_conversations = bots.conversations.clone();
+    let bot_memory = bots.memory.clone();
     let supervisor = SupervisorActor::spawn(SupervisorInit {
         log: log.clone(),
         records,
@@ -199,6 +242,9 @@ pub async fn compose_with(
         default_bot_id,
         conversations: bot_conversations,
     })
+    .with_projects(projects)
+    .with_bot_registry(bot_registry)
+    .with_bot_memory(Some(bot_memory))
     .with_admin_token(admin_token);
     Ok(ServerApp {
         router: router(state).merge(router_with_config(a2a_service, a2a.edge)),

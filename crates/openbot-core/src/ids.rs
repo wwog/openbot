@@ -74,12 +74,18 @@ id_type!(
     "turn"
 );
 id_type!(AgentId, "agent");
+id_type!(ProjectId, "proj");
 id_type!(ApprovalId, "appr");
 id_type!(TraceId, "trace");
 id_type!(CommandId, "cmd");
 id_type!(ClientMsgId, "cmsg");
 id_type!(NodeId, "node");
 id_type!(BotId, "bot");
+id_type!(
+    /// 一次 Bot 认知 turn；独立于 Session TurnId。
+    BotTurnId,
+    "bturn"
+);
 id_type!(
     /// Bot 的会话线程 id；只用于 Bot 路由上下文，不是 Session 身份。
     ConversationId,

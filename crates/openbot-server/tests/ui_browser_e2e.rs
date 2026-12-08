@@ -16,7 +16,9 @@ use openbot_actors::supervisor::SupervisorBots;
 use openbot_core::{AgentId, ApprovalPolicy, ModelRef, PromptPlan, ToolPolicy};
 use openbot_server::A2aConfig;
 use openbot_server::compose_with;
-use openbot_store::{MemorySessionLog, MemorySessionRecordStore};
+use openbot_store::{
+    InMemoryBotRegistry, MemorySessionLog, MemorySessionRecordStore, SharedBotRegistry,
+};
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
     response_with_tool_calls,
@@ -77,6 +79,7 @@ async fn start_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>)
         Arc::new(tools),
         Arc::new(MemorySessionLog::new()),
         Arc::new(MemorySessionRecordStore::new()),
+        Arc::new(openbot_store::MemoryProjectStore::new()),
         EventBus::default(),
         cwd,
         SessionConfig {
@@ -99,6 +102,7 @@ async fn start_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>)
                 "0.1.0",
             ),
         },
+        None,
     )
     .await
     .expect("compose");
@@ -111,6 +115,73 @@ async fn start_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>)
         let _ = axum::serve(listener, app.router).await;
     });
     (addr, handle)
+}
+
+async fn start_bot_server(cwd: PathBuf) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let model = Arc::new(FakeModelProvider::new(
+        fake_capabilities(),
+        vec![FakeExchange::completed(response_with_text(
+            "hello from browser bot",
+        ))],
+    ));
+    let mut providers = StaticProviderResolver::new();
+    providers.register("fake", "fake-model", model);
+    let spec = openbot_core::AgentSpec::new(
+        AgentId::from_string("coder"),
+        1,
+        ModelRef::new("fake", "fake-model"),
+        PromptPlan {
+            system: vec!["be precise".to_owned()],
+            project_instructions: None,
+        },
+    );
+    let registry: SharedBotRegistry = Arc::new(InMemoryBotRegistry::new());
+    let app = compose_with(
+        spec,
+        Arc::new(providers),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(MemorySessionLog::new()),
+        Arc::new(MemorySessionRecordStore::new()),
+        Arc::new(openbot_store::MemoryProjectStore::new()),
+        EventBus::default(),
+        cwd,
+        SessionConfig::default(),
+        SupervisorBots::default(),
+        None,
+        A2aConfig {
+            edge: openbot_a2a::A2aEdgeConfig::default(),
+            tasks: Arc::new(MemoryTaskStore::new()),
+            card: openbot_a2a::agent_card(
+                "OpenBot",
+                "OpenBot coding agent",
+                "http://127.0.0.1/a2a",
+                "0.1.0",
+            ),
+        },
+        Some(registry),
+    )
+    .await
+    .expect("compose");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app.router).await;
+    });
+    (addr, handle)
+}
+
+fn bot_messages_text(tab: &headless_chrome::Tab) -> String {
+    tab.evaluate(
+        "document.querySelector('[data-testid=bot-messages]')?.innerText || ''",
+        false,
+    )
+    .ok()
+    .and_then(|value| value.value)
+    .and_then(|value| value.as_str().map(str::to_owned))
+    .unwrap_or_default()
 }
 
 fn messages_text(tab: &headless_chrome::Tab) -> String {
@@ -211,6 +282,88 @@ async fn browser_ui_covers_session_list_stream_approval_and_details() {
         details_text.contains(temp.path().to_str().unwrap()),
         "details should include workspace: {details_text}"
     );
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_ui_can_create_and_chat_with_bot() {
+    let Some(chrome) = chrome_path() else {
+        eprintln!("skipping browser e2e: Chrome not found (set OPENBOT_CHROME_BIN)");
+        return;
+    };
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (addr, server) = start_bot_server(temp.path().to_path_buf()).await;
+
+    let browser = Browser::new(
+        LaunchOptions::default_builder()
+            .headless(true)
+            .sandbox(false)
+            .path(Some(chrome))
+            .args(vec![OsStr::new("--disable-gpu")])
+            .build()
+            .expect("launch options"),
+    )
+    .expect("launch chrome");
+    let tab = browser.new_tab().expect("new tab");
+    tab.navigate_to(&format!("http://{addr}/"))
+        .expect("navigate")
+        .wait_until_navigated()
+        .expect("navigated");
+
+    tab.wait_for_element("[data-testid=tab-bots]")
+        .expect("bots tab");
+    tab.evaluate(
+        "document.querySelector('[data-testid=tab-bots]').click()",
+        false,
+    )
+    .expect("open bots tab");
+    tab.wait_for_element("[data-testid=new-bot]")
+        .expect("new bot button");
+    tab.evaluate(
+        "document.querySelector('[data-testid=new-bot]').click()",
+        false,
+    )
+    .expect("open bot dialog");
+    tab.wait_for_element("[data-testid=bot-dialog][open]")
+        .expect("bot dialog");
+
+    tab.evaluate(
+        "const values={'bot-name':'Browser Bot','bot-description':'A browser bot.','bot-soul':'You are a browser bot.','bot-level':'1','bot-scope':'default'}; for (const [id,value] of Object.entries(values)) { const node=document.querySelector(`[data-testid=${id}]`); node.value=value; node.dispatchEvent(new Event('input',{bubbles:true})); }",
+        false,
+    )
+    .expect("fill bot form");
+    tab.evaluate(
+        "document.querySelector('[data-testid=bot-create]').click()",
+        false,
+    )
+    .expect("create bot");
+
+    tab.wait_for_element("[data-testid=bot-input]:not([disabled])")
+        .expect("bot selected");
+    tab.evaluate(
+        "const i=document.querySelector('[data-testid=bot-input]'); i.value='hello'; i.dispatchEvent(new Event('input',{bubbles:true}));",
+        false,
+    )
+    .expect("fill bot input");
+    tab.evaluate(
+        "document.querySelector('[data-testid=bot-send]').click()",
+        false,
+    )
+    .expect("send bot message");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = bot_messages_text(&tab);
+        if text.contains("hello from browser bot") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bot reply never arrived; messages: {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     server.abort();
 }

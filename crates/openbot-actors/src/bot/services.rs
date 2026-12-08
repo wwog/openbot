@@ -3,9 +3,12 @@
 //! 错误只保留可展示信息，不包含密钥。
 
 use async_trait::async_trait;
-use openbot_core::{AgentRef, SessionId, SessionStatus};
+use openbot_core::{
+    AgentRef, AgentSpec, ApprovalDecision, ApprovalId, BotId, CancelReason, SessionId,
+    SessionStatus,
+};
 
-use crate::session::EnqueueTurn;
+use crate::session::{EnqueueTurn, SessionSnapshot};
 
 /// Bot 视角的 session 摘要；避免依赖 Supervisor 内部类型。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -41,4 +44,58 @@ pub trait BotServices: Send + Sync {
         session_id: &SessionId,
         turn: EnqueueTurn,
     ) -> Result<crate::session::Accepted, BotServiceError>;
+
+    /// 停止派生 Session；默认 no-op 仅用于不涉及派生的测试实现。
+    async fn cancel(
+        &self,
+        _session_id: &SessionId,
+        _reason: CancelReason,
+    ) -> Result<(), BotServiceError> {
+        Ok(())
+    }
+
+    /// 读取 owner=bot 的 Session；默认退回全部，供旧测试实现使用。
+    async fn list_owned_sessions(
+        &self,
+        _bot_id: &BotId,
+    ) -> Result<Vec<BotSession>, BotServiceError> {
+        self.list_sessions().await
+    }
+
+    /// 读取 Session 快照（含 pending approvals）。
+    async fn query_session(
+        &self,
+        _session_id: &SessionId,
+    ) -> Result<SessionSnapshot, BotServiceError> {
+        Err(BotServiceError::Unavailable(
+            "query_session is not supported".to_owned(),
+        ))
+    }
+
+    /// 由 Bot 级中介解决 Session 审批；返回是否 first-wins 成功。
+    async fn resolve_approval(
+        &self,
+        _session_id: &SessionId,
+        _approval_id: ApprovalId,
+        _decision: ApprovalDecision,
+        _reason: Option<String>,
+    ) -> Result<bool, BotServiceError> {
+        Err(BotServiceError::Unavailable(
+            "resolve_approval is not supported".to_owned(),
+        ))
+    }
+
+    /// 读取 AgentSpec，用于构造 Bot 的 SessionTemplate 派生 Agent。
+    async fn resolve_agent_spec(&self, _agent: &AgentRef) -> Result<AgentSpec, BotServiceError> {
+        Err(BotServiceError::Unavailable(
+            "resolve_agent_spec is not supported".to_owned(),
+        ))
+    }
+
+    /// 注册/获取 SessionTemplate 派生 Agent；同内容幂等。
+    async fn register_agent(&self, _spec: AgentSpec) -> Result<AgentRef, BotServiceError> {
+        Err(BotServiceError::Unavailable(
+            "register_agent is not supported".to_owned(),
+        ))
+    }
 }

@@ -582,3 +582,14 @@ fn mock_provider_builds_without_api_key() {
     assert_eq!(spec.model.model, "mock-model");
     assert!(resolver.resolve(&spec.model).is_ok());
 }
+
+#[test]
+fn default_bot_profile_is_valid_and_discoverable() {
+    let profile =
+        build_default_bot_profile(&config(), AgentRef::new(AgentId::from_string("coder"), 1));
+    profile.validate().expect("default profile");
+    assert_eq!(profile.level.get(), 0);
+    assert_eq!(profile.visibility.as_str(), "public");
+    assert_eq!(profile.scope.as_str(), "default");
+    assert!(profile.discovery.description.chars().count() <= 200);
+}

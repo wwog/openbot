@@ -12,6 +12,13 @@ use openbot_server::config::ServerConfig;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Windows 沙箱助手是自调用入口：必须在配置/日志/运行时初始化前分流。
+    #[cfg(target_os = "windows")]
+    if let Some(code) =
+        openbot_sandbox_win::maybe_run_helper(&std::env::args_os().collect::<Vec<_>>())
+    {
+        std::process::exit(code);
+    }
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(

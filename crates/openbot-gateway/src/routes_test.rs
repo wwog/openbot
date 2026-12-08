@@ -19,8 +19,8 @@ use openbot_core::{
 };
 use openbot_memory::MemoryStoreMemory;
 use openbot_store::{
-    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
-    SessionLog,
+    InMemoryBotRegistry, MemoryBindingStore, MemoryConversationStore, MemoryProjectStore,
+    MemorySessionLog, MemorySessionRecordStore, SessionLog,
 };
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -73,11 +73,12 @@ async fn app_with_token(
     let agent = spec.agent_ref();
     let bot_bus = BotBus::default();
     let bot_conversations = Arc::new(MemoryConversationStore::new());
+    let bot_memory = Arc::new(MemoryStoreMemory::new());
     let bots = SupervisorBots {
         bus: bot_bus.clone(),
         bindings: Arc::new(MemoryBindingStore::new()),
         conversations: bot_conversations.clone(),
-        memory: Arc::new(MemoryStoreMemory::new()),
+        memory: bot_memory.clone(),
         config: BotActorConfig::default(),
         specs: vec![BotSpec::new(
             BotId::from_string("router"),
@@ -93,6 +94,7 @@ async fn app_with_token(
     };
     let log = Arc::new(MemorySessionLog::new());
     let bus = EventBus::default();
+    let bot_registry = Arc::new(InMemoryBotRegistry::new());
     let supervisor = SupervisorActor::spawn(SupervisorInit {
         log: log.clone(),
         records: Arc::new(MemorySessionRecordStore::new()),
@@ -120,6 +122,9 @@ async fn app_with_token(
         default_bot_id: BotId::from_string("router"),
         conversations: bot_conversations,
     })
+    .with_projects(Arc::new(MemoryProjectStore::new()))
+    .with_bot_registry(Some(bot_registry.clone()))
+    .with_bot_memory(Some(bot_memory))
     .with_admin_token(admin_token);
     App {
         _dir: dir,
@@ -627,4 +632,373 @@ async fn session_placed_on_remote_node_is_usable_through_local_gateway() {
                 openbot_core::EventPayload::TurnCompleted { .. }
             ))
     );
+}
+
+#[tokio::test]
+async fn projects_can_be_created_listed_and_filter_sessions() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let root = app._dir.path().to_string_lossy().to_string();
+    let (status, project) = call(
+        &app,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "openbot", "root_path": root })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().expect("project id").to_owned();
+
+    let (status, projects) = call(&app, Method::GET, "/api/projects", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(projects.as_array().unwrap().len(), 1);
+
+    let (status, session) = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "agent_id": "coder",
+            "name": "Fix login",
+            "project_id": project_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    assert_eq!(session["name"], "Fix login");
+    assert_eq!(session["project_id"], project_id);
+
+    let (status, sessions) = call(
+        &app,
+        Method::GET,
+        &format!("/api/sessions?project_id={project_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        "/api/sessions?project_id=proj-missing",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn session_with_unknown_project_is_rejected() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({ "agent_id": "coder", "project_id": "proj-missing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn session_can_be_renamed_and_project_delete_detaches_session() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let root = app._dir.path().to_string_lossy().to_string();
+    let (_, project) = call(
+        &app,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "temp", "root_path": root })),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_owned();
+    let (_, session) = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({ "agent_id": "coder", "project_id": project_id })),
+    )
+    .await;
+    let session_id = session["session_id"].as_str().unwrap().to_owned();
+
+    let (status, renamed) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/sessions/{session_id}"),
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["name"], "Renamed");
+
+    let (status, _) = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/projects/{project_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, session) = call(
+        &app,
+        Method::GET,
+        &format!("/api/sessions/{session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        session.get("project_id").is_none(),
+        "session must be free: {session}"
+    );
+}
+
+#[tokio::test]
+async fn bot_profiles_can_be_created_listed_read_and_deleted() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/bots",
+        Some(json!({
+            "name": "Researcher",
+            "soul": "You read before answering.",
+            "description": "A careful researcher.",
+            "tags": ["research"],
+            "level": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["profile"]["visibility"], "public");
+    assert_eq!(created["profile"]["scope"], "default");
+    let bot_id = created["profile"]["id"]
+        .as_str()
+        .expect("bot id")
+        .to_owned();
+
+    let (status, listed) = call(&app, Method::GET, "/api/bots", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().expect("array").len(), 1);
+    assert_eq!(listed[0]["profile"]["id"], bot_id);
+
+    let (status, fetched) = call(&app, Method::GET, &format!("/api/bots/{bot_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["profile"]["name"], "Researcher");
+
+    let (status, card) = call(&app, Method::GET, &format!("/api/bots/{bot_id}/card"), None).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["description"], "A careful researcher.");
+    assert_eq!(card["level"], 3);
+    assert_eq!(card["visibility"], "public");
+    assert_eq!(card["scope"], "default");
+
+    let (status, _) = call(&app, Method::DELETE, &format!("/api/bots/{bot_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&app, Method::GET, &format!("/api/bots/{bot_id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn bot_list_filters_by_visibility_scope_and_level() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    for body in [
+        json!({
+            "name": "Public",
+            "soul": "public soul",
+            "description": "public bot",
+            "level": 2
+        }),
+        json!({
+            "name": "Team",
+            "soul": "team soul",
+            "description": "team bot",
+            "level": 1,
+            "scope": "team",
+            "visibility": "scope"
+        }),
+    ] {
+        let (status, created) = call(&app, Method::POST, "/api/bots", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    }
+
+    let (status, public) = call(&app, Method::GET, "/api/bots?visibility=public", None).await;
+    assert_eq!(status, StatusCode::OK, "{public}");
+    assert_eq!(public.as_array().expect("array").len(), 1);
+    assert_eq!(public[0]["profile"]["name"], "Public");
+
+    let (status, team) = call(&app, Method::GET, "/api/bots?scope=team", None).await;
+    assert_eq!(status, StatusCode::OK, "{team}");
+    assert_eq!(team.as_array().expect("array").len(), 1);
+    assert_eq!(team[0]["profile"]["name"], "Team");
+
+    let (status, low) = call(&app, Method::GET, "/api/bots?max_level=1", None).await;
+    assert_eq!(status, StatusCode::OK, "{low}");
+    assert_eq!(low.as_array().expect("array").len(), 1);
+    assert_eq!(low[0]["profile"]["name"], "Team");
+}
+
+#[tokio::test]
+async fn bot_create_rejects_invalid_discovery_and_visibility_without_scope() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let long = "x".repeat(201);
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/bots",
+        Some(json!({
+            "name": "Bad",
+            "soul": "soul",
+            "description": long
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/bots",
+        Some(json!({
+            "name": "Bad",
+            "soul": "soul",
+            "description": "ok",
+            "visibility": "scope"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+async fn create_profile_bot(app: &App) -> String {
+    let (status, created) = call(
+        app,
+        Method::POST,
+        "/api/bots",
+        Some(json!({
+            "name": "Thread Bot",
+            "soul": "You are a careful bot.",
+            "description": "A bot used by the thread test.",
+            "level": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    created["profile"]["id"]
+        .as_str()
+        .expect("bot id")
+        .to_owned()
+}
+
+async fn wait_thread_messages(app: &App, bot_id: &str, min: usize) -> Value {
+    for _ in 0..100 {
+        let (status, body) = call(
+            app,
+            Method::GET,
+            &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if body.as_array().map_or(0, Vec::len) >= min {
+            return body;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("bot messages did not arrive");
+}
+
+#[tokio::test]
+async fn profile_bot_thread_runs_read_only_turn_and_replies() {
+    let app = app(
+        vec![FakeExchange::completed(response_with_text(
+            "hello from bot",
+        ))],
+        ApprovalPolicy::Never,
+    )
+    .await;
+    let bot_id = create_profile_bot(&app).await;
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        Some(json!({ "text": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    assert!(accepted["turn_id"].as_str().is_some());
+
+    let messages = wait_thread_messages(&app, &bot_id, 2).await;
+    let rows = messages.as_array().expect("array");
+    assert!(
+        rows.iter()
+            .any(|row| row["role"] == "user" && row["text"] == "hi")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["role"] == "bot" && row["text"] == "hello from bot")
+    );
+}
+
+#[tokio::test]
+async fn profile_bot_thread_can_be_stopped() {
+    let app = app(vec![FakeExchange::Hang], ApprovalPolicy::Never).await;
+    let bot_id = create_profile_bot(&app).await;
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        Some(json!({ "text": "hang" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (status, stopped) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads/thread_1/stop"),
+        Some(json!({ "stop_derived_sessions": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert!(stopped["stopped"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn profile_bot_memory_is_readable_and_written_by_remember_tool() {
+    let tool_call = openbot_model::ModelToolCall {
+        id: "call_1".to_owned(),
+        name: "remember".to_owned(),
+        arguments: json!({ "text": "prefers dark mode" }).to_string(),
+    };
+    let app = app(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![tool_call])),
+            FakeExchange::completed(response_with_text("remembered")),
+        ],
+        ApprovalPolicy::Never,
+    )
+    .await;
+    let bot_id = create_profile_bot(&app).await;
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        Some(json!({ "text": "remember my preference" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let _ = wait_thread_messages(&app, &bot_id, 2).await;
+
+    let (status, facts) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/memory"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{facts}");
+    let facts = facts.as_array().expect("array");
+    assert!(facts.iter().any(|fact| fact["text"] == "prefers dark mode"));
 }

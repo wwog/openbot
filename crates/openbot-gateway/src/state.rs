@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use kameo::actor::ActorRef;
 use openbot_actors::bot::BotBus;
+use openbot_actors::bot::profile::ProfileBotBus;
 use openbot_actors::bus::EventBus;
 use openbot_actors::supervisor::SupervisorActor;
 use openbot_core::{AgentRef, BotId};
-use openbot_store::{ConversationStore, SessionLog};
+use openbot_memory::SharedMemoryStore;
+use openbot_store::{ConversationStore, ProjectStore, SessionLog, SharedBotRegistry};
 
 /// Bot 网关依赖；未配置时 Bot 路由返回 404。
 #[derive(Clone)]
@@ -31,6 +33,14 @@ pub struct GatewayState {
     pub bot: Option<BotGateway>,
     /// 设置后 /admin/* 需要 `Authorization: Bearer <token>`。
     pub admin_token: Option<String>,
+    /// 项目目录；未配置时 /api/projects 返回 503。
+    pub projects: Option<Arc<dyn ProjectStore>>,
+    /// Bot Profile 目录；未配置时 /api/bots CRUD 返回 503。
+    pub bot_registry: Option<SharedBotRegistry>,
+    /// Profile Bot 实时事件总线；网关内共享。
+    pub profile_bus: ProfileBotBus,
+    /// Bot 记忆；使用者可读，端点未配置时返回 503。
+    pub bot_memory: Option<SharedMemoryStore>,
 }
 
 impl GatewayState {
@@ -51,7 +61,47 @@ impl GatewayState {
             max_message_chars: 200_000,
             bot: None,
             admin_token: None,
+            projects: None,
+            bot_registry: None,
+            profile_bus: ProfileBotBus::default(),
+            bot_memory: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_projects(mut self, projects: Arc<dyn ProjectStore>) -> Self {
+        self.projects = Some(projects);
+        self
+    }
+
+    #[must_use]
+    pub fn with_bot_registry(mut self, registry: Option<SharedBotRegistry>) -> Self {
+        self.bot_registry = registry;
+        self
+    }
+
+    pub fn bot_registry(&self) -> Result<&SharedBotRegistry, crate::error::ApiError> {
+        self.bot_registry
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::unavailable("Bot 目录未配置"))
+    }
+
+    #[must_use]
+    pub fn with_bot_memory(mut self, memory: Option<SharedMemoryStore>) -> Self {
+        self.bot_memory = memory;
+        self
+    }
+
+    pub fn bot_memory(&self) -> Result<&SharedMemoryStore, crate::error::ApiError> {
+        self.bot_memory
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::unavailable("Bot 记忆未配置"))
+    }
+
+    pub fn projects(&self) -> Result<&Arc<dyn ProjectStore>, crate::error::ApiError> {
+        self.projects
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::unavailable("项目目录未配置"))
     }
 
     #[must_use]

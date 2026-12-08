@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use openbot_actors::agent::StaticProviderResolver;
 use openbot_core::{
-    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotSpec, CodeModePolicy, McpServerRef,
-    ModelRef, PromptPlan, SecurityProfile, SkillPolicy, ToolPolicy,
+    AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotLevel, BotProfile, BotScope, BotSpec,
+    BotVisibility, CodeModePolicy, DiscoveryCard, McpServerRef, ModelRef, PromptPlan,
+    SecurityProfile, SessionTemplate, SkillPolicy, ToolPolicy,
 };
 use openbot_js::{CodeMode, CodeModeConfig, EXEC_TOOL_NAME, ToolRegistryBridge, exec_tool};
 use openbot_model::{ModelConfig, ModelProvider};
@@ -195,6 +196,35 @@ pub fn build_bot_spec(config: &ServerConfig, agent: AgentRef) -> BotSpec {
         },
         agent,
         config.workspace.clone(),
+    )
+}
+
+/// 构造启动时播种的默认 BotProfile；已存在时组合根不会覆盖。
+#[must_use]
+pub fn build_default_bot_profile(config: &ServerConfig, agent: AgentRef) -> BotProfile {
+    let bot_id = std::env::var("OPENBOT_BOT_ID").unwrap_or_else(|_| "default".to_owned());
+    let name = std::env::var("OPENBOT_BOT_NAME").unwrap_or_else(|_| "OpenBot".to_owned());
+    let soul = std::env::var("OPENBOT_BOT_SOUL").unwrap_or_else(|_| {
+        "你是 OpenBot 的默认 Bot。你可以发现其他 Bot、搜索 Session、读写自己的记忆，并把执行工作委派给 Session。"
+            .to_owned()
+    });
+    let description = std::env::var("OPENBOT_BOT_DESCRIPTION")
+        .unwrap_or_else(|_| "OpenBot 默认 Bot：负责发现、记忆和委派。".to_owned());
+    let discovery = DiscoveryCard::new(description).unwrap_or(DiscoveryCard {
+        description: "OpenBot default bot".to_owned(),
+        tags: Vec::new(),
+    });
+    BotProfile::new(
+        BotId::from_string(bot_id),
+        1,
+        name,
+        soul,
+        discovery,
+        BotLevel::new(0),
+        BotVisibility::Public,
+        BotScope::default_scope(),
+        agent,
+        SessionTemplate::new(config.workspace.clone()),
     )
 }
 

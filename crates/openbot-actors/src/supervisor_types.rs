@@ -2,7 +2,7 @@
 //! 网关/服务只依赖这些类型；actor 状态机在 supervisor.rs。
 //! 不包含存储/事件/调用逻辑。
 
-use openbot_core::{AgentRef, BotId, NodeId, SessionId, SessionStatus};
+use openbot_core::{AgentRef, BotId, NodeId, ProjectId, SessionId, SessionOwner, SessionStatus};
 use openbot_store::{LogError, RecordError};
 
 use crate::agent::AgentError;
@@ -16,6 +16,15 @@ pub struct SessionInfo {
     pub status: SessionStatus,
     pub cwd: std::path::PathBuf,
     pub created_at_ms: u64,
+    /// 用户可读会话名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 所属项目；None 表示自由会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    /// 归属；旧数据默认 User。
+    #[serde(default)]
+    pub owner: SessionOwner,
     /// 远端 placement 的目标节点；本地 session 为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,

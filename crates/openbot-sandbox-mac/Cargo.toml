@@ -1,0 +1,15 @@
+[package]
+name = "openbot-sandbox-mac"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "macOS Seatbelt sandbox backend for OpenBot"
+
+[dependencies]
+openbot-core = { workspace = true }
+libc = { workspace = true }
+regex-lite = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

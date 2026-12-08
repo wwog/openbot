@@ -4,13 +4,15 @@
 
 ## 0. 当前状态（2026-12-07）
 
-M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 已落地：
+M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化）文档已落地，代码待实施：
 
 - `openbot-core`：类型化 id、AgentSpec/SessionSpec、durable 事件、Turn 状态机、TurnOutcome、审批策略。
 - `openbot-model` + `openbot-model-grok`：协议层（此前已完成）。
-- `openbot-store`：每 session append-only JSONL、seq 连续性校验、尾部半条截断恢复、目录记录。
+- `openbot-store`：每 session append-only JSONL、seq 连续性校验、尾部半条截断恢复；
+  SQLite 目录（会话名/项目/状态，`data/openbot.db`）与旧 `record.json` 自动导入。
 - `openbot-tools`：Tool 契约、registry、超时/取消/panic 隔离/输出截断；codex 工具集
-  `exec_command`/`write_stdin`/`apply_patch`/`update_plan`/`view_image`/子代理/权限；seatbelt/bwrap 沙箱。
+  `exec_command`/`write_stdin`/`apply_patch`/`update_plan`/`view_image`/子代理/权限；
+  平台沙箱 crate（macOS Seatbelt / Linux bwrap+Landlock / Windows MXC+AppContainer）与 codex 命令安全白名单。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker、审批 resolver、恢复。
 - `openbot-gateway`：HTTP + SSE + 内嵌最小 UI；`id=seq`、`Last-Event-ID`、lagged 断开回放。
 - `openbot-server`：组合根、env 配置、bin。
@@ -32,6 +34,12 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 已落地：
   心跳租约、command_id 幂等缓存、EventSink 批量回传按 seq 去重、终态批次失败重试直到 ack；
   kameo remote wire actor（`openbot.node`）、`KameoNodePeer`、`SupervisorNodeService`；
   server `OPENBOT_REMOTE_LISTEN` 可选注册。
+
+- Bot 主体化（M10.0 文档 + M10.1–M10.5 已落地）：
+  `BotProfile/BotRegistry`、SQLite v2、CRUD/发现卡、level/visibility/scope、
+  Profile Bot 只读 turn（发现/Session 搜索/记忆/委派/Bot-to-bot）、链级 hops/fanout/turns/cost/deadline、
+  `parent_stopped`、per-turn stop、Session owner/template/审批、Bot tab UI；旧 `emit_decision` 路由保留兼容。
+  详见 [BOT.md](./BOT.md)。
 
 门禁状态：
 
@@ -358,12 +366,101 @@ M7 已知边界：
 - MCP 行上限采用 rmcp 默认 16 MiB（OpenBot 原为 8 MiB）；仍有界，不再维护自定义 reader。
 - A2A 只实现 v1；v0.3 的 `taskId` 仅作为 GetTask/CancelTask 入参别名。
 - `SendMessage` 仍是立即返回 submitted；`returnImmediately` 的阻塞语义未实现。
-- `exec_command` 暴露 `prefix_rule` 但不持久化；`request_permissions` 仍是二元审批。
+- `exec_command` 暴露 `prefix_rule`，批准后只缓存为 session 级命令前缀；`request_permissions` 仍是二元审批。
 - 未使用 `a2a-server-lf` 的 handler/router；Axum 路由、鉴权、限流保留 OpenBot 实现。
 - view_image 只做 magic sniff 与扩展名一致性校验，不做解码/resize/sanitize（未引入 `image`）。
 - 二次扫描仍剩余：`exec_session` 的 25ms `try_wait` 轮询、三份 JSONL 扫描/截断去重、
   `SessionActor/BotActor` 未接 kameo `spawn_link`/`on_link_died`、gateway/A2A 的 replay+live 去重、
   `config.rs` env helper 去重、`patch_parser` 未整体 vendor codex parser。
+
+## 2.8 M9 清单与边界（平台沙箱 + 目录数据库）
+
+已完成：
+
+- **三个平台 crate**（不再把策略文本塞在 `openbot-tools`）：
+  - `openbot-sandbox-mac`：Seatbelt 独立实现，`policies/*.sbpl` 与 codex 同源；
+    支持全盘读 + unreadable glob deny、writable root 锚点保护、proxy 端口放行、fcntl/TIOCSCTTY deny；
+    真实 `sandbox-exec` 用例覆盖“写 workspace 内成功 / 写 HOME 被拒 / glob 读被拒”。
+  - `openbot-sandbox-linux`：bwrap argv 生成（ro-bind + 写 bind + netns + cap-drop + die-with-parent），
+    unreadable glob 用 tmpfs/`/dev/null` mask；`openbot-linux-sandbox` helper 在 bwrap 内补 seccomp，
+    bwrap 缺失时用 Landlock + no_new_privs + 断网 seccomp 兜底；跨 target `cargo check` 通过。
+  - `openbot-sandbox-win`：MXC `ContainerRequest` 后端（feature `mxc`，映射 fs/network）；
+    probe 不可用或未启用 feature 时退到每命令 AppContainer：独立 profile/SID、ACL grant/deny、
+    Job `KILL_ON_JOB_CLOSE`、继承 stdio；Windows target `cargo check` 通过。
+- **统一契约**：`openbot-core::sandbox` 定义 `SandboxType/SandboxRequest/SandboxCommand/SandboxNetwork/
+  SandboxError/detect_denial`；`openbot-tools` 只按 target 引入对应 crate。
+- **命令安全**：`openbot-tools::command_safety` 移植 codex `is_known_safe_command` 与
+  `is_dangerous_command`（含 sudo/env/trap/shell -lc 包装递归、深度上限、tree-sitter bash 纯词解析）；
+  worker 在审批前评估，危险命令 + `approval=never` 直接拒绝；用户批准后缓存非危险命令前缀。
+- **目录数据库**：`openbot-store::SqliteStore`（rusqlite bundled，WAL）实现 `SessionRecordStore`
+  与 `ProjectStore`；schema v1（projects/sessions + 索引 + FK SET NULL）；旧 record.json 启动导入；
+  gateway 增加 `/api/projects` CRUD、`POST /api/sessions` 的 `name/project_id`、
+  `GET /api/sessions?project_id=` 过滤。
+
+边界：
+
+- Windows `tty=true` 未实现（显式返回 Unsupported）；网络 allowlist 在 Windows fail closed。
+- Windows AppContainer 后备不按 CPU/内存/进程数限额；MXC 遇到这些限额显式拒绝而不是静默忽略。
+- Linux 的域名 allowlist 仍未实现；helper 的 Landlock 读限制是“全盘读 + 写 allowlist”。
+- Linux 真实 bwrap/Landlock 用例需要 Linux runner；本机只做了交叉编译检查。
+- SQLite 只做目录索引，不是 transcript/snapshot 读模型；事件日志仍是唯一真相源。
+- 会话重命名走 `PATCH /api/sessions/{id}`；直接改库仍不属于支持路径。
+
+## 2.9 M10 清单与边界（Bot 主体化）
+
+M10.0 已完成（文档）：
+
+- 新增 [BOT.md](./BOT.md)：Bot 是自持只读认知主体，Session 是有写执行资产；
+  BotThread/BotTurn 独立于 Session；level/visibility/scope；Bot 记忆常开、Session 记忆默认关；
+  Session owner/Template；Bot 级审批中介；per-turn stop + 派生通知；无 `@`、无群聊（未来）。
+- `ARCHITECTURE.md` 已同步 Bot 摘要与跨层不变量：`BotThread ≠ Session`、
+  `Session owner ≠ 生命周期`、BotThread 事件单写 + seq、Bot 只读边界。
+
+M10.1 + M10.2 + M10.3 + M10.4 已完成：
+
+- `BotProfile/BotCard/BotRecord/BotVisibility/BotLevel/BotScope/DiscoveryCard/SessionTemplate`
+  进入 `openbot-core`；内容哈希、校验、发现卡投影。
+- `BotRegistry`（内存 + SQLite schema v2 `bots/bot_threads`）与 v1→v2 迁移；
+  CRUD/列表/读取/发现卡/记忆读取 API；level/visibility/scope 过滤。
+- `ProfileBotActor` 按 `(bot_id, thread_id)`；只读工具
+  `bot_search/session_search/remember/dispatch_session/send_bot_message`；
+  Bot 记忆 scope；per-turn stop（默认停派生 Session）；SSE；线程消息历史。
+- Bot-to-bot 消息按 visibility + level 服务端校验；被拒 target 不创建 turn。
+- 链级限制：`max_chain_hops/turns/fanout`、`max_fanout_per_turn`、`max_chain_cost`、
+  `chain_deadline_ms`；`ChainEnvelope` 随消息传播，发送方与接收方双重校验。
+- stop 时向派生 Bot turn 发送 `parent_stopped` 通知（不自动取消）；派生 Session 默认级联停止。
+- Session owner 类型化：`SessionOwner::{User, Project, Bot, System}`；Bot 派发写 `Bot`，
+  项目会话写 `Project`，`SessionInfo`/`SessionRecord` 持久化。
+- SessionTemplate 装配：以 `BotProfile.agent` 为 base 派生 `bot_template_{bot}` AgentSpec，
+  覆盖 approval/sandbox/limits、加入模板 plugins；通过 Supervisor `RegisterAgent` 注册。
+- Bot 级审批中介：context 注入 pending approvals；`session_approvals` 读取；
+  `resolve_session_approval` deny 任意 owned approval、approve 仅 Low risk；更高风险走原审批入口。
+- Bot tab：列表/创建/对话/tool 卡/停止/记忆；真实 Chrome e2e 覆盖创建与对话。
+- 启动时播种默认 BotProfile（`OPENBOT_BOT_ID/NAME/SOUL/DESCRIPTION`）。
+- 旧 `BotSpec/emit_decision` 路由仍保留为 deprecated 兼容路径。
+
+M10 后置项（不阻塞 v1 退出）：
+
+- BotThread durable 事件日志（当前线程消息由 ConversationStore 持久化；stop/tool 事件只在总线）。
+- Bot Profile 更新/版本 HTTP API（registry 已支持多版本，API 目前只创建 v1）。
+- 向量检索后端（先做可插拔接口；生产 embedding/索引依赖待定）。
+
+代码切片：
+
+| 切片 | 交付 | 退出条件 |
+|---|---|---|
+| M10.1 ✅ | BotProfile/Registry、SQLite schema v2（bots/bot_threads）、发现卡、CRUD/读取、level/visibility/scope 过滤 | 创建→重启→读取；409 版本冲突；过滤正确；旧路由兼容 |
+| M10.2 ✅（基础） | BotTurn 调度、只读工具面、Bot 记忆、per-turn stop、线程消息/SSE | 脚本模型跑通；写/exec 不可见；stop 生效；Accepted p99 不退化 |
+| M10.3 ✅ | Bot-to-bot 消息、发现搜索、visibility/level 校验、链级 hops/turns/fanout/cost/deadline、parent_stopped | 低 level 不能向高 level 发起；private/scope 不可见；链上限触发；停止通知派生 turn |
+| M10.4 ✅ | Session owner 类型化、SessionTemplate 派生 Agent、Bot 拉起 Session、Bot 级审批中介（Low risk approve / 任意 deny） | owner 持久化；审批链路可审计；user/project Session 原审批不回归 |
+| M10.5 ✅ | Bot tab：列表/创建/对话/工具卡/停止/记忆；浏览器 e2e | 创建/读取/对话/停止/层级可见性；Chrome e2e 通过 |
+
+边界：
+
+- v1 不做 `@`、群聊、AI 创建 Bot、Bot 管理权限、chain-level stop。
+- 向量检索先做可插拔接口 + 测试用确定性 embedding；生产后端需单独确认依赖。
+- BotProfile 升级默认只影响新 thread；active thread 是否允许显式升级仍开放。
+- 旧 `/api/bots/{conversation}/...` 路由保留 deprecated 兼容，M10.5 后移除。
 
 ## 3. 架构偏差（需在后续阶段收敛）
 
@@ -371,12 +468,13 @@ M7 已知边界：
 |---|---|---|
 | `core` 依赖 `openbot-model` | 事件需要权威 `ModelResponse` | 保持纯数据依赖；不引入 tokio/IO |
 | 无 `openbot-api` crate | DTO 在 core/actors | M2 抽出 service trait 与 DTO |
-| Session 恢复粒度 | 全量 replay + 目录记录 | M4 加 snapshot、投影、schema 版本门禁 |
+| Session 恢复粒度 | 全量 replay + SQLite 目录；无 snapshot/transcript 投影 | 后续加 snapshot、投影、schema 版本门禁 |
 | Tool 形态 | `exec_command`/`write_stdin` + freeform `apply_patch`；adapter 不支持 custom tool 时降级为 JSON `{"input"}` | 保持 codex 名称/参数；在 adapter 层显式记录 `Diagnostic::Degraded` |
 | 审批 resolver | oneshot + actor timer | M2 接 UI/A2A 时增加 deadline 展示与审计 |
 | 归档 | 停止 actor + 写 `SessionArchived` | M4 drain/restore 与目录状态对齐 |
 | MCP 连接粒度 | 组合根启动期按默认 Agent 配置连接，进程内共享 | M6 后续加 per-session 隔离与 `McpScope` |
 | code mode 嵌套审批 | 一次 exec 批准覆盖 allowlist 内所有嵌套调用 | 后续接入逐工具审批与风险提示 |
+| Bot 仍是路由器 | 旧 `BotSpec` + `emit_decision` 路由仍保留；新 `ProfileBotActor`/Bot tab/审批中介已落地 | M10 后移除旧路由；后置项见 2.9 |
 
 ## 4. 下一阶段
 
@@ -389,6 +487,8 @@ M7 已知边界：
 | M6 | MCP + skills + boa code mode + 完整 UI（MCP/skills/code mode 接线、UI 最小切片已完成；UI 扩展待做） | 降级/预算终止可测；安全测试通过 |
 | M7 | codex 工具层对齐（已完成）：exec_command/write_stdin、freeform apply_patch、plan/view_image、子代理、权限、seatbelt/bwrap、codex prompt | 工具 schema golden、沙箱写入边界、子代理真实 session + 深度门禁 |
 | M8 | 依赖替换（已完成）：MCP→rmcp 3.12、A2A→a2a-lf 1.0、apply_patch 算法抄 codex、pty/uuid/serde_yaml/base64/subtle/head-tail 替换、grok retry 退避 | 全量 fmt/clippy/test 通过；A2A v1 wire golden、apply_patch 宽容匹配/混合行尾、重试 Retry-After |
+| M9 | 平台沙箱 crate + 命令安全白名单 + SQLite 目录（已完成本机部分）：sandbox-mac/linux/win、is_known_safe_command、sessions/projects 表与 API | macOS 真实 seatbelt 用例通过；Linux/Windows target check 通过；SQLite 并发/重启用例通过；Windows PTY/网络 allowlist 边界显式记录 |
+| M10 | Bot 主体化（M10.0–M10.5 已落地）：BotProfile/Registry、Profile Bot 只读 turn、Bot-to-bot/链级限制、Session owner/Template/Bot 级审批、Bot tab UI | 创建/读取/调度/权限/层级/UI 已可跑；后置项见 2.9 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 
@@ -401,13 +501,16 @@ Tailwind CSS 4 + Storybook 11，`packages/app` 仍是 React 宿主占位。
 
 这些不阻塞 M2，但需要在对应阶段拍板：
 
-1. **默认存储**：per-session 分段文件 vs 单 WAL（SQLite/redb）？当前是每 session 单 JSONL，M4 前用基准决定 snapshot 策略。
+1. **默认存储**：事件仍是 per-session JSONL；目录/名称/项目已进 SQLite（`data/openbot.db`）。transcript/snapshot 是否也进 SQLite 待基准决定。
 2. **A2A gRPC binding**：M3 只做 JSON-RPC/SSE，gRPC 是否 M5 后？
 3. **多租户**：v1 是否只做单租户 + 预留字段？
 4. **Code mode 信任级别**：模型生成脚本默认 in-process 还是 subprocess？
 5. **Agent 升级 UX**：active session 是否允许显式升级，还是只能新 Session？
 6. **远程放置**：v1 已支持显式 placement；自动选择/迁移是否进入 v2？
 7. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
+8. **Bot 向量后端**：embedding/索引依赖选型（sqlite-vec/usearch/外部服务）？先做可插拔接口。
+9. **Bot Profile 升级**：active BotThread 固定版本，还是允许显式升级？当前默认固定。
+10. **多 Bot 群聊**：未来 multi-party thread 的 turn ownership/ordering 如何定义？
 
 ## 6. 复现命令
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::approval::ApprovalPolicy;
-use crate::ids::{AgentId, AgentRef, SessionId};
+use crate::ids::{AgentId, AgentRef, BotId, ProjectId, SessionId};
 
 /// 模型引用；provider 由组合根按 id 解析。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +487,21 @@ impl AgentSpec {
     }
 }
 
+/// Session 归属；owner 只决定 UI/记忆/审批归属，不改变 Supervisor 的生命周期所有权。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionOwner {
+    #[default]
+    User,
+    Project {
+        project_id: ProjectId,
+    },
+    Bot {
+        bot_id: BotId,
+    },
+    System,
+}
+
 /// Session 创建参数；agent 版本在此固定，不随 registry 漂移。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSpec {
@@ -495,6 +510,15 @@ pub struct SessionSpec {
     pub metadata: BTreeMap<String, String>,
     /// 网关幂等键：同一 key 重复 EnsureSession 返回同一 session。
     pub client_key: Option<String>,
+    /// 归属；默认是使用者自己的会话。
+    #[serde(default)]
+    pub owner: SessionOwner,
+    /// 用户可读会话名；None 表示由 UI 按时间/首条消息生成。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 所属项目；None 表示自由会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
 }
 
 impl SessionSpec {
@@ -505,12 +529,33 @@ impl SessionSpec {
             cwd,
             metadata: BTreeMap::new(),
             client_key: None,
+            owner: SessionOwner::User,
+            name: None,
+            project_id: None,
         }
     }
 
     #[must_use]
     pub fn with_client_key(mut self, key: impl Into<String>) -> Self {
         self.client_key = Some(key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_owner(mut self, owner: SessionOwner) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_project(mut self, project: ProjectId) -> Self {
+        self.project_id = Some(project);
         self
     }
 }
@@ -535,6 +580,16 @@ pub struct SessionRecord {
     pub spec: SessionSpec,
     pub status: SessionStatus,
     pub created_at_ms: u64,
+}
+
+/// 项目：一组会话的归属；`root_path` 是该项目的默认工作目录。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub id: ProjectId,
+    pub name: String,
+    pub root_path: PathBuf,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
 }
 
 /// 定义校验错误。

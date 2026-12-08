@@ -9,6 +9,7 @@ description = "HTTP and SSE gateway for OpenBot"
 [dependencies]
 openbot-actors = { workspace = true }
 openbot-core = { workspace = true }
+openbot-memory = { workspace = true }
 openbot-model = { workspace = true }
 openbot-store = { workspace = true }
 axum = { workspace = true }

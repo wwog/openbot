@@ -1,7 +1,7 @@
 # OpenBot 架构设计
 
 > 版本：v0.1（目标架构）
-> 状态：最终预期；实现路线见 [roadmap.md](./roadmap.md)
+> 状态：最终预期；实现路线见 [roadmap.md](./roadmap.md)，Bot 详细设计见 [BOT.md](./BOT.md)
 > 目标：Actor 编排的 Rust Agent SDK，模型协议复用 grok-build，工具/提示词对齐 codex-rs，A2A 作为 agent 边界，附带 Web UI。
 
 ---
@@ -94,9 +94,15 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 | `SessionWriter` | SessionActor 独占的落盘 task：分配 `seq`、group commit、广播 durable 事件 |
 | `Turn` | 一次输入到终态的有界执行；不是 actor |
 | `TurnProfile` | Turn 的模板：ContextBuilder、Executor、Policy、Store |
-| `TurnHost` | Turn 的写入点与回调接口；由 SessionActor 或 BotActor 实现 |
-| `BotSpec` | 前台路由 Agent 的定义：模型、章程、记忆范围、可访问目标、预算 |
-| `BotActor` | 每 conversation 一个；每条消息重建上下文；不拥有 transcript |
+| `TurnHost` | Turn 的写入点与回调接口；由 SessionActor 实现；BotTurn 使用独立 host |
+| `BotProfile` | 不可变、版本化的 Bot 定义：soul、发现卡、level、visibility、scope、Agent 引用、SessionTemplate、记忆策略、预算 |
+| `BotThread` | Bot 的认知/社交对话身份；不是 Session；有独立事件日志与 seq |
+| `BotTurn` | 一条 Bot 消息到终态的有界只读认知 turn；独立于 Session `Turn` |
+| `BotMessage` | BotThread 中的消息 + turn envelope（intent/parent/hop/budget） |
+| `DiscoveryCard` | 从 soul 生成的 ≤200 字公开描述 + 结构化标签；跨 Bot 只传卡 |
+| `SessionTemplate` | Bot 拉起 Session 时使用的执行模板：Agent、插件/skills、sandbox、审批、workspace |
+| `BotActor` | 每 `(bot_id, thread_id)` 一个；只读认知 turn；不拥有 Session 生命周期 |
+| `BotThreadWriter` | 每个 BotThread 独占的 append/seq 写入点；参与者 BotActor 共享 |
 | `SupervisorActor` | 目录 + 生命周期 + 放置 + 排空 |
 | `NodeActor` | 远端节点代理：连接、心跳、租约、命令转发、事件回传 |
 | `Gateway` | A2A/UI/CLI 协议边缘；无业务状态 |
@@ -107,18 +113,21 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 | `Skill` | `SKILL.md`：元数据进 prompt，正文按需加载 |
 | `MCP` | Model Context Protocol server；工具目录 + 连接 |
 
-**Session 是唯一会话身份**：不引入 Thread 或第二套 id。A2A 的 `contextId` 直接用 `session_id`。只有做“同一会话分叉/迁移”时才显式引入 `ConversationId`，不要提前造一层 1:1 的空概念。
+**Session 是唯一执行身份，BotThread 是认知/社交身份**：两者不复用 id 空间、不共享 transcript 或 turn 状态机。A2A 的 `contextId` 仍直接用 `session_id`。BotThread 用于 Bot 与人/其他 Bot 的对话，不引入第二个执行身份；不要把它叫成 Session 或复用 Session 的状态机。Bot 的详细协议见 [BOT.md](./BOT.md)。
 
 ### 3.2 所有权
 
 | 资源 | 所有者 | 引用者 | 可写性 |
 |---|---|---|---|
 | Agent 定义 | AgentRegistry | AgentActor / Session | 新版本追加，不改旧版本 |
+| Bot Profile | Bot 自己 | BotActor / BotDirectory | BotRegistry 新版本追加，不改旧版本 |
+| BotThread 事件 | BotThreadWriter（每 thread 独占） | BotActor/Gateway/UI | 单写、seq 单调 |
+| Bot 上下文 | 无 | — | 每个 BotTurn 采样重建 |
+| Session 目录/owner | SupervisorActor + SessionRecordStore | Gateway/Bot | Supervisor 写 |
 | 会话历史、事件日志 | SessionActor + SessionWriter | Gateway/A2A/远端订阅 | 单写 |
 | Transcript 读模型 | TranscriptStore | Bot/UI/A2A 查询 | 只读投影 |
 | 目录、放置 | SupervisorActor | Gateway/Bot/Agent | Supervisor 写 |
-| Bot 上下文 | 无 | — | 每条消息重建 |
-| 审批 | SessionActor | Gateway/UI/A2A | SessionActor 写 |
+| Session 审批 | SessionActor；bot-owned 由 owner Bot 中介 | Gateway/UI/A2A/Bot | SessionActor 写 |
 | Artifact | ArtifactStore | Turn/Session/UI | 内容寻址，不可变 |
 | Memory | MemoryStore | Bot/Session | 按 scope 单写 |
 | 密钥 | SecretStore | provider/MCP/A2A | 只读解析，不进事件 |
@@ -130,7 +139,9 @@ AgentSpec 1 ── N AgentActor        （版本 × 节点）
 AgentSpec 1 ── N Session
 Session   1 ── N Turn              （最多一个 active）
 Turn      1 ── 1 A2A Task
-Bot       N ── M Session           （只引用）
+Bot       1 ── N BotThread
+BotThread 1 ── N BotTurn
+Bot       N ── M Session           （owner 元数据，不是生命周期）
 Supervisor 1 ── N Session/Bot/Node
 Node      1 ── N Session           （home 节点）
 ```
@@ -138,9 +149,12 @@ Node      1 ── N Session           （home 节点）
 **硬规则**：
 
 - `SessionLog` 是唯一写入；`TranscriptStore` 只是投影，禁止双写。
+- `BotThread` 事件由单写入点 + 单调 `seq`；IM 视图只是投影，禁止双写。
 - `AgentActor` 只返回 `Arc<ResolvedAgent>` 快照，不代理每次工具调用。
-- Bot/Agent 可以持有 `SessionHandle`，但不拥有 Session 生命周期。
+- Bot/Agent 可以持有 `SessionHandle`；Bot 可以是 Session 的 **owner**（归属/记忆/审批），
+  但生命周期仍由 Supervisor/SessionActor 管理。`owner ≠ lifecycle`。
 - 只有 Supervisor 能创建/停止/迁移 Session。
+- Bot turn 只读；执行工具只存在于 SessionTemplate。
 
 ---
 
@@ -176,8 +190,10 @@ SupervisorActor
  ├─ SessionActor(s1)            日志 / 队列 / turn / 审批 / 订阅
  │    └─ AgentRef(v1)           按 id 引用
  ├─ SessionActor(s2)
- ├─ BotActor(conv A)            无持久上下文
- │    └─ SessionHandle(s1)      调用句柄，不拥有
+ ├─ BotActor(bot A, thread T)   只读认知 turn / BotThread 日志
+ │    ├─ BotThreadWriter(T)     单写 / seq
+ │    ├─ BotDirectory           可见性 / 层级查询
+ │    └─ SessionHandle(s1)      委派句柄，不拥有生命周期
  └─ NodeActor(peer B)           远端代理
       └─ Remote SessionHandle
 ```
@@ -289,40 +305,57 @@ SessionState {
 ```text
 Turn {
   id, parent_turn_id, trace_id,
-  kind: BotRoute|AgentRun|Compact|Review|CodeMode,
+  kind: AgentRun|Compact|Review|CodeMode,
   input, budget, epoch,
   state, profile,
   created_at
 }
 ```
 
+`BotTurn` 是独立的只读认知 turn，不复用这个 `Turn`/`TurnKind` 状态机。
+
 Turn 是状态机，不是循环。循环是 `TurnExecutor` 的一种实现。
 
 ### 5.5 BotActor
 
-**负责**：每条消息的前台路由；记忆、目录、最近消息的重建；派发。  
-**不负责**：持有 transcript、创建 Session、执行完整工具、长期上下文。
+**负责**：一个 `(bot_id, thread_id)` 的只读认知 turn；采样上下文、检索、回复、
+给其他 Bot 发消息、委派 Session、写自己的记忆。
 
-- 每个 conversation 一个 BotActor；mailbox 串行。
-- 每条消息一个 `BotTurn`；最多 2 轮模型；无跨消息继承。
-- 工具只有控制面：`sessions.list/get/send`、`bots.ask`、`memory.recall/write`、`reply`。
-- 不能 spawn Session；只能向 Supervisor 发 `EnsureSession`。
-- 路由决策结构化：`Reply | Dispatch | Ask | Ignore | EnsureSession`。
-- 审计决策可持久化，但**不回灌**到下一条 Bot 上下文。
-- 绑定 `conversation → session` 带 TTL；显式 Bot 意图可绕过绑定。
+**不负责**：持有 Session transcript、创建/停止 Session 生命周期、写文件/执行命令、长期上下文累积。
+
+- 每个 `(bot_id, thread_id)` 一个 BotActor；mailbox 串行；thread 是持久数据，actor 可重建。
+- 所有 durable BotThread 事件经 `BotThreadWriter`（每 thread 独占 seq）；BotActor 不直接 append。
+- 每条消息一个 `BotTurn`；turn 状态独立于 Session `Turn`；无跨 turn 上下文继承。
+- 工具只读：发现（Bot/Session/Project）、`memory.search/remember`、`reply`、
+  `send_bot_message`、`dispatch_session/ensure_session`、`resolve_session_approval`。
+- 不能写文件/执行命令；执行工具只存在于 SessionTemplate。
+- 对使用者只能回复，不能主动开新话题；未来定时任务是触发式 turn。
+- 社会规则：level 数值越大权威越高，向同级或更低发起、接收同级或更高，回复永远允许；
+  visibility = public/scope/private；没有 `-1`/特殊根 Bot；Bot 没有外部 owner。
+- Bot-to-bot：每条消息是接收方的新 turn；没有共享 turn。
+- 层级/可见性由 BotDirectory 在服务端校验；不靠提示词。
+- 记忆：Bot turn 结束总是提取候选；Session turn 结束可选，默认关闭。
+- 停止：`StopBotTurn { turn_id, stop_derived_sessions }`；默认停派生 Session，
+  Bot-to-bot 子 turn 只收 `parent_stopped`。
+- 详细协议见 [BOT.md](./BOT.md)。
 
 ### 5.6 SupervisorActor
 
 **负责**：目录、生命周期、放置、排空、节点成员、配额。  
 **不负责**：模型、工具、token、对话历史。
 
-- 目录：agents、sessions、bots、nodes、projects、bindings、tasks。
-- 生命周期：注册 AgentSpec、EnsureSession、ArchiveSession、Drain、Shutdown。
+- 目录：agents、sessions、bots、bot_threads、nodes、projects、tasks、bindings。
+- 生命周期：注册 AgentSpec、注册/读取 BotProfile、EnsureSession、ArchiveSession、Drain、Shutdown。
+- Bot 目录：`BotRegistry` 持久化 profile；`BotDirectory` 提供 level/visibility/scope 过滤；
+  BotActor 按 `(bot_id, thread_id)` 懒创建。
+- Session owner：owner 元数据（user/project/bot/system）在创建时写入；生命周期仍归 Supervisor。
+- Session 审批：bot-owned Session 先交给 owner Bot，由 Bot 按 SessionTemplate policy 处理或
+  通过回复询问使用者；user/project Session 保持原审批路径。
 - 放置：local/remote、sticky home、能力约束；v1 不自动迁移。
 - 监督：AgentActor/NodeActor/MCP host 用 kameo supervision；Session 用显式恢复。
 - 根保护：SupervisorActor 由 `RootGuard`/`openbot-supervisord` 拉起。
 - 读请求走 store/read model，不全部打 actor mailbox。
-- 目录持久化：`SessionRecord`/`AgentRegistry`/`BotRegistry`；启动重建。
+- 目录持久化：`SessionRecord`/`AgentRegistry`/`BotRegistry`/`BotThreadIndex`；启动重建。
 
 ### 5.7 NodeActor
 
@@ -360,7 +393,7 @@ Turn 是状态机，不是循环。循环是 `TurnExecutor` 的一种实现。
 | `Drain(deadline)` | 停止新会话/新 turn，排空 | 是 | 自更新用 |
 | `Place(session, node)` | 显式迁移/放置 | 是 | v1 仅排空后 |
 | `List/Get` | 查询目录 | 只读 | 走 read model |
-| `RegisterBot(BotSpec)` | 注册前台 | 是 | 不创建 conversation |
+| `RegisterBot(BotProfile)` | 注册 Bot 新版本 | 是（content_hash） | 不创建 thread |
 
 ### 6.2 Agent
 
@@ -387,10 +420,13 @@ Turn 是状态机，不是循环。循环是 `TurnExecutor` 的一种实现。
 
 | 命令 | 语义 | 备注 |
 |---|---|---|
-| `Ingest(message)` | 新消息；立即 Accepted | 每条独立 |
-| `Bind(conversation, session)` | 写路由绑定 | TTL |
-| `Unbind` | 清除绑定 | 显式意图 |
-| `Cancel` | 取消当前 BotTurn | 有界 |
+| `RegisterBot(BotProfile)` | 注册/新增版本 | content_hash 幂等；不改旧版本 |
+| `GetBot/ListBots` | 读取目录/发现卡 | 走 BotRegistry；按 visibility/scope 过滤 |
+| `OpenThread(bot, participants)` | 创建/返回 BotThread | 幂等；thread 独立于 Session |
+| `Ingest(BotMessage)` | 新消息；立即 Accepted | 每条消息一个 BotTurn |
+| `SendBotMessage(target, message)` | Bot-to-bot | 服务端校验 level/visibility；创建目标 turn |
+| `StopBotTurn(turn_id, stop_derived_sessions)` | 停当前 turn | 默认停派生 Session；子 turn 只通知 |
+| `ResolveSessionApproval(session, approval, decision)` | Bot 中介审批 | first wins；受 template policy 约束 |
 
 ### 6.5 Node
 
@@ -427,16 +463,18 @@ Gateway → SessionActor.Enqueue
 ### 7.2 Bot 路径
 
 ```text
-用户消息 → BotActor.Ingest
-  1. 立即 Accepted
-  2. BotContextBuilder：最近消息 + memory + 目录快照 + 当前消息 + 绑定
-  3. 模型有界路由（≤2 轮）→ BotDecision
-  4. 校验目标/权限/状态
-  5. Dispatch → SessionActor.Enqueue
-  6. 回复“已交给 session X”并订阅
+使用者/其他 Bot 消息 → BotActor.Ingest
+  1. 立即 Accepted（thread seq 分配）
+  2. BotContextBuilder：私有 soul + 当前 turn envelope + 最近消息
+     + 可见 Bot 发现卡 + 最近 3 个自有 Session 摘要 + 记忆 top-K
+  3. 模型只读工具循环（search/read/reply/message/dispatch/remember）
+  4. BotDirectory 校验 target level/visibility；SessionTemplate 校验委派权限
+  5. 回复/发消息/委派/写记忆；动作写入 BotThread 事件
+  6. 停止是 per-turn；默认停派生 Session，子 turn 收 parent_stopped
 ```
 
-Bot 的上下文每次重建，不继承上一条 Bot 消息。
+Bot 的上下文每个 turn 重建，不继承上一条消息的推理；连续性感来自记忆和摘要。
+详细协议见 [BOT.md](./BOT.md)。
 
 ### 7.3 A2A
 
@@ -483,7 +521,7 @@ ToolCall → risk check → ApprovalRequested event
 
 - Graceful shutdown：drain + flush。
 - Crash：忽略尾部半条记录；以最后一个完整 `seq` 为准。
-- Bot 不恢复上下文；下一条消息重建。
+- Bot 恢复 BotThread 事件（seq/replay）和未完成 BotTurn = Stopped；下一条消息重新采样上下文，不继承推理。
 - Agent 懒解析；不可用时 Session 进入 Degraded，历史仍可读。
 
 ### 7.7 自更新
@@ -510,13 +548,13 @@ openbot-supervisord
 
 | Profile | 上下文 | Executor | 预算 | 存储 | 输出 |
 |---|---|---|---|---|---|
-| `BotRoute` | memory + 最近消息 + 目录 | `ModelOnly` | ≤2 轮 | ephemeral | `BotDecision` |
+| `BotCognition` | soul + 发现卡 + 最近消息 + 记忆 + 最近 Session | `BotToolLoop`（只读） | 可配置 | thread durable / turn ephemeral | reply/message/dispatch |
 | `AgentRun` | transcript + prompt + tools + skills | `ModelToolLoop` | 可配置 | durable | `TurnOutcome` |
 | `Compact` | transcript 尾部 + 摘要指令 | `ModelOnly` | 1 轮 | durable | 摘要 |
 | `Review` | diff + rubric | `ModelOnly` | 1 轮 | durable | review |
 | `CodeMode` | 工具目录 + 脚本 | `Script` | 指令/时间预算 | durable | 工具结果 |
 
-共享 `TurnRuntime`，不共享 actor 身份。
+共享 `TurnRuntime`，不共享 actor 身份。旧 `BotRoute`/`BotDecision` 是路由器遗留，M10 移除；BotTurn 使用独立的只读 host，不复用 Session `Turn` 状态机。
 
 ### 8.2 状态机
 
@@ -631,10 +669,12 @@ on_stop(outcome)     → 提交终态，恰好一次
 
 ### 8.9 父子 Turn
 
-- Bot 委派 Session：`parent_turn_id` 关联。
+- Bot 委派 Session：`parent_turn_id` 关联；Session turn 记录 `parent_bot_turn_id`。
+- Bot-to-bot 消息：接收方的 BotTurn 记录 `parent_turn_id`；链上可回放。
 - 父 turn 两种策略：
-  - `Dispatched`：立即完成，返回子 turn handle；
+  - `Dispatched`：立即完成，返回子 turn/session handle；
   - `WaitChild`：有界等待子 turn，再汇总。
+- 父 turn 停止：`stop_derived_sessions` 默认 true；Bot-to-bot 子 turn 只收 `parent_stopped`。
 - 不把一个 A2A task 横跨两个 actor；用 `trace_id` + `parent_turn_id` 关联。
 - 子 turn 失败不自动重试父 turn；父 turn 决定降级/重派。
 
@@ -646,7 +686,7 @@ on_stop(outcome)     → 提交终态，恰好一次
 
 | 类型 | 示例 | 落盘 | seq | 用途 |
 |---|---|---|---|---|
-| Durable | UserInput、TurnStarted、AssistantStep、ToolCall、Approval、ToolResult、TurnCompleted、Compaction | 是 | 是 | 回放、A2A、审计、恢复 |
+| Durable | UserInput、TurnStarted、AssistantStep、ToolCall、Approval、ToolResult、TurnCompleted、Compaction、BotMessage、BotTurnStarted、BotTurnCompleted、BotTurnStopped | 是 | 是 | 回放、A2A、审计、恢复 |
 | Ephemeral | TextDelta、ReasoningDelta、ToolProgress | 否 | 否 | 实时 UI/SSE |
 | Debug | raw provider JSON、完整 prompt | 可选 artifact | 否 | 排障，默认折叠 |
 
@@ -720,6 +760,16 @@ EventEnvelope {
 - AgentSpec/prompt/tool schema 都有 `content_hash`，进事件。
 - 旧日志在新 binary 上必须能 replay；不能则阻止升级或显式迁移。
 
+### 9.7 BotThread 事件与停止
+
+- BotThread 事件由参与者 BotActor 逻辑写入、BotThreadWriter 独占 append；`seq` 每 thread 单调。
+- Durable：`ThreadStarted`、`MessageAppended`、`TurnQueued`、`TurnStarted`、`BotAction`、
+  `TurnCompleted`、`TurnFailed`、`TurnStopped`、`ParentStopped`、`SessionStopped`、`ChainLimitReached`。
+- Ephemeral：`ThinkingDelta`、`ToolProgress`、`StatusText`。
+- stop 是普通 durable 事件：`turn.stop_requested` / `turn.stopped`；派生通知 `parent_stopped`。
+- IM 视图是 thread 日志的投影；不可双写。
+- 未完成 BotTurn 重启后写 `TurnStopped{reason=Interrupted}`；不自动重发。
+
 ---
 
 ## 10. 存储
@@ -730,16 +780,27 @@ EventEnvelope {
 |---|---|---|
 | `SessionLog` | append/replay/snapshot | 每 session 分段 append 文件 + group commit |
 | `TranscriptStore` | 用户可见消息投影 | SQLite（WAL） |
-| `SessionRecordStore` | 目录索引 | SQLite |
+| `SessionRecordStore` | 目录索引、会话名、项目归属 | SQLite（WAL，`data/openbot.db`） |
+| `ProjectStore` | 项目目录（名称、根目录） | SQLite |
 | `AgentRegistry` | AgentSpec 版本 | SQLite + 文件资产 |
-| `BotRegistry` | BotSpec | SQLite |
-| `RoutingStore` | conversation→session 绑定 | SQLite |
+| `BotRegistry` | BotProfile / 发现卡 / 层级可见性 | SQLite |
+| `BotThreadStore` | BotThread 索引 + 事件日志 | SQLite 索引 + JSONL 事件 |
+| `RoutingStore` | conversation→session 绑定（deprecated，M10 迁移） | SQLite |
 | `TaskStore` | A2A task/幂等 | SQLite |
-| `MemoryStore` | 长期事实/召回 | SQLite + 可选向量索引 |
+| `MemoryStore` | 长期事实/召回 | JSONL 事实 + 可选向量索引 |
 | `ArtifactStore` | 大输出/文件 | 本地内容寻址目录/S3 |
 | `SecretStore` | 密钥引用 | env/keyring |
 
 热日志不压缩，保证 append 和顺序 scan；轮转后的冷段可压缩；snapshot 用 zstd。
+
+**为什么目录进 SQLite、事件留在 JSONL**：事件是 append-only 真相源，顺序写 + replay 用 JSONL 最直接；
+但“有哪些 session、叫什么、属于哪个项目”是可查询目录，启动时扫目录既慢又无法按项目/状态过滤。
+SQLite 只存目录索引（id/name/project/status/spec_json），不存 token、事件正文或 reasoning；
+`spec_json` 保留完整 `SessionSpec`，因此目录仍可从日志+记录重建。旧版 `record.json` 在启动时
+一次性导入，已有 id 不覆盖；迁移失败不阻止服务启动日志写入，但会阻止目录创建（fail fast）。
+
+BotThread 同理：消息/turn/停止事件是 append-only 真相源，留在 JSONL；thread 索引、参与者、
+最近 seq、BotProfile、发现卡和层级/可见性元数据放 SQLite。SQLite 不存 BotThread 事件正文。
 
 ### 10.2 一致性
 
@@ -775,28 +836,40 @@ EventEnvelope {
 
 - 模式：`ReadOnly | WorkspaceWrite | DangerFullAccess`（对齐 codex 语义）。
 - 约束：cwd、`writable_roots`、env scrub、网络策略（默认 restricted）、进程时间。
-- `exec_command`：macOS seatbelt、Linux bubblewrap；缺后端时 fail closed，除非显式
-  `danger_full_access`。`write_stdin` 的进程会话按 session scope 命名，不能跨会话续接。
+- 平台后端独立成 crate：`openbot-sandbox-mac`（Seatbelt）、`openbot-sandbox-linux`
+  （bubblewrap + Landlock/seccomp helper）、`openbot-sandbox-win`（MXC；AppContainer 后备）。
+  组合根按 target 引入对应包；`DangerFullAccess` 之外缺后端时 fail closed。
+- `exec_command`：命令经平台后端包装后执行；`write_stdin` 的进程会话按 session scope 命名，不能跨会话续接。
 - `apply_patch`：`read_only` 下拒绝；路径按规范化后的父目录检查，symlink 逃逸拒绝。
 - 提权：`sandbox_permissions=require_escalated` 或 `with_additional_permissions` 必须审批；
   `request_permissions` 的批准结果是 **session 级**的，合并进后续所有工具的 `SecurityProfile`
   （exec_command 的沙箱、apply_patch 的允许根、view_image 的读取根），不会每条命令重新申请。
-- Windows 尚未实现 sandbox；跨平台默认值是 `DangerFullAccess` 之外时 fail closed。
+- 命令安全：`openbot-tools::command_safety` 移植 codex 的只读白名单与危险命令识别
+  （`is_known_safe_command` / `is_dangerous_command`）。已知安全命令可跳过审批；
+  `rm -f`、`find -delete`、`git`（仓库可执行 helper）等永远不自动批准；
+  用户批准过的非危险命令前缀按 session 缓存，后续同前缀不再重复审批。
 
 沙箱能力矩阵（当前实现）：
 
-| 能力 | macOS（seatbelt） | Linux（bwrap） | 状态 |
+| 能力 | macOS（Seatbelt） | Linux（bwrap） | Windows（MXC / AppContainer） |
 |---|---|---|---|
-| 文件写 allowlist | `subpath` + writable root 锚点保护 | 只读 / + `--bind` | 已实现 |
-| 文件读 | 全盘可读 + `unreadable_globs` deny + 敏感目录 deny | `--ro-bind / /` | macOS 可配 glob；Linux 粗粒度 |
-| 网络 | 默认 deny；allowlist 非空时只放行本机代理端口 | 默认 `--unshare-net`；allowlist fail closed | macOS 已实现域名 allowlist |
-| 进程退出清理 | `setsid` + 进程组 `kill(-pgid)` + Drop 兜底 | `--die-with-parent` + `--unshare-pid` | 已实现 |
-| CPU/内存/进程数限额 | `RLIMIT_CPU/AS/NPROC` | 同左 | 已实现（0 = 不限） |
-| in-process 工具 | apply_patch 用 `openat + O_NOFOLLOW` 逐级打开 | 同左 | 消除 check-then-write symlink 竞态 |
-| PTY | `posix_openpt` + `TIOCSCTTY`，真实 PTY | 同左 | 已实现 |
-| Windows | 未实现 | — | fail closed |
-| Unix socket allowlist | 无 | 无 | 未实现 |
-| env scrub | 白名单 PATH/HOME/LANG/TERM/USER/LOGNAME/SHELL/TMPDIR | 同左 | 已实现 |
+| 文件写 allowlist | `subpath` + writable root 锚点保护 | 只读根 + `--bind` | MXC `readwrite_paths`；AppContainer 授予 SID |
+| 文件读 | 全盘可读 + `unreadable_globs` deny + 敏感目录 deny | `--ro-bind / /` + glob mask | MXC 读根；AppContainer 读 cwd/显式根 + 系统自带 ACE，deny ACE 拒绝敏感路径 |
+| 网络 | 默认 deny；allowlist 只放行本机代理端口 | 默认 `--unshare-net`；allowlist fail closed | 断网/全网络；allowlist fail closed |
+| 进程退出清理 | `setsid` + 进程组 `kill(-pgid)` + Drop 兜底 | `--die-with-parent` + `--unshare-pid` | MXC 容器生命周期；AppContainer Job `KILL_ON_JOB_CLOSE` |
+| CPU/内存/进程数限额 | `RLIMIT_CPU/AS/NPROC` | Landlock helper 同左 | 未实现（显式拒绝 MXC 的限额组合） |
+| in-process 工具 | apply_patch 用 `openat + O_NOFOLLOW` 逐级打开 | 同左 | 同左（Unix 专属） |
+| PTY | `posix_openpt` + `TIOCSCTTY`，真实 PTY | 同左 | 暂不支持 `tty=true`，显式返回错误 |
+| Unix socket allowlist | 无 | 无 | 不适用 |
+| env scrub | PATH/HOME/LANG/TERM/USER/LOGNAME/SHELL/TMPDIR | 同左 | 追加 SYSTEMROOT/COMSPEC/PATHEXT/TEMP 等 |
+
+Windows 细节：
+
+- `Mxc` 是首选；启用 `openbot-sandbox-win` 的 `mxc` feature 且系统 `probe` 成功时使用 MXC
+  ProcessContainer。probe 失败或未启用 feature 时自动退到 AppContainer 后备。
+- AppContainer 后备每条命令创建独立 profile/SID，按根目录加 ACL，结束恢复原 DACL；
+  deny glob 展开成 deny ACE。ACL 在助手被强杀时可能残留，只影响该临时 SID。
+- Windows 无法按目标域名/端口限流；`network_allow` 非空时 fail closed，不静默降级为全网络。
 
 ### 11.3 审批
 
@@ -820,6 +893,15 @@ EventEnvelope {
 - 目录查询强制 tenant 过滤；跨租户引用拒绝。
 - 配额：并发 session、turn、token、工具调用、存储。
 - 远程节点按 tenant 授权；禁止跨租户放置。
+
+### 11.6 Bot 只读与审批中介
+
+- Bot turn 的 ToolRegistry 只含只读/专属工具；写/exec 工具不可见，不能靠 plugin/MCP/code mode 绕过。
+- 层级/可见性由 BotDirectory 服务端强制：`bot_not_visible`、`bot_level_denied`。
+- Session 审批：bot-owned Session 先交给 owner Bot；Bot 只能在 SessionTemplate policy 内批准，
+  超出必须通过回复问使用者；user/project Session 保持原审批路径。
+- 使用者可读全部 Bot 记忆；Bot 的检索按上下文配方采样；发现卡是默认跨 Bot 面。
+- 停止是操作，不是权限：使用者可停当前 BotTurn；默认停派生 Session。
 
 ---
 
@@ -1421,10 +1503,20 @@ enum ModelErrorKind {
 - `request_user_input` 复用审批通道：一次审批承载全部问题，`reason` 承载回答；不新增 durable
   事件/schema 版本。UI 只在审批卡多一个文本框。
 - `update_plan` 校验并记录计划，但暂不投影到独立 UI 面板。
-- Linux 沙箱依赖系统 `bwrap`；缺失时 fail closed，需显式 `danger_full_access` 才能运行命令。
+- Linux 沙箱优先使用系统 `bwrap`；缺失时使用同 crate 的 `openbot-linux-sandbox`
+  Landlock/seccomp helper。两者都不可用时 fail closed，需显式 `danger_full_access`。
 - `exec_command` 暴露 codex 同款 `sandbox_permissions`/`additional_permissions`/`justification`/
-  `prefix_rule`，但 `prefix_rule` 只进入审批参数，不持久化为可复用规则（提示词与 schema 保持
-  codex 形状，行为差异显式记录）。
+  `prefix_rule`；批准后把 `prefix_rule`（或完整 argv）写入 session 级命令前缀缓存，
+  非危险命令的同前缀调用不再重复审批。危险命令不缓存。
+- codex 对已知安全命令使用 `AutoApprove + SandboxType::None`；OpenBot 保留 `AutoApprove`，
+  但仍套沙箱。原因：`unreadable_globs` 是本项目的读边界，`cat` 这类命令若脱离沙箱会绕过它。
+  这是有意的安全收紧，不改变工具 schema/审批文案。
+- Windows 沙箱优先 MXC；没有 `mxc` feature 或 probe 失败时退到 AppContainer 后备。
+  codex 的 Elevated 是“独立助手 + 沙箱用户”模型；OpenBot v1 的 Elevated 用每命令 AppContainer
+  + 受限 token 实现相同的“MXC 不可用时仍有隔离”语义，但没有管理员预配流程。
+  Windows 暂不支持 `tty=true`，也暂不支持按域名/端口的网络 allowlist（fail closed）。
+- Windows/macOS 的 `openbot-sandbox-*` 单测覆盖策略与真实边界；Linux helper 需要 Linux
+  runner 才能跑真实 bwrap/Landlock 用例。
 - A2A 只实现 v1 wire；v0.3 的 `taskId` 仅作为 `GetTask/CancelTask` 的入参别名保留。
 - `view_image` 用 magic bytes 校验格式并与扩展名比对，但不解码/resize/sanitize；
   因此 `detail` 参数已从 schema 移除，而不是接受后忽略。
@@ -1436,7 +1528,7 @@ enum ModelErrorKind {
 | 上下文 | 构建者 | 数据来源 | 持久化 | 是否跨消息累积 |
 |---|---|---|---|---|
 | Session 上下文 | `SessionContextBuilder` | SessionLog/TranscriptStore + AgentSpec + memory + skills | 是 | 是 |
-| Bot 上下文 | `BotContextBuilder` | 最近消息 + memory + 目录 + 当前消息 | 否 | 否 |
+| Bot 上下文 | `BotContextBuilder` | soul + 发现卡 + 最近消息 + 记忆 + 最近 Session 摘要 + turn envelope | thread 事件 | 否（采样） |
 | Agent 资产 | AgentActor | AgentSpec/文件资产 | 是 | 不适用 |
 | 压缩摘要 | `Compact` turn | transcript 尾部 | 是 | 作为消息 |
 | Code mode | Turn profile | 工具目录 + 脚本 | 事件 | 单 turn |
@@ -1479,9 +1571,12 @@ crates/
   openbot-tools      ToolSpec/registry/builtins/approvals/apply_patch
   openbot-model      ModelProvider + ModelEvent + tokenizer trait
   openbot-model-grok vendor sampler 适配层
-  openbot-store      SessionLog/TranscriptStore/SessionRecord/Artifact
+  openbot-store      SessionLog/TranscriptStore/SessionRecord/Project/SQLite 目录
+  openbot-sandbox-mac   macOS Seatbelt 策略与 argv（codex 同源）
+  openbot-sandbox-linux bwrap argv + Landlock/seccomp helper
+  openbot-sandbox-win   Windows MXC + AppContainer 后备
   openbot-actors     supervisor/agent/session/bot/node
-  openbot-runtime    sandbox/exec/file ops
+  openbot-runtime    exec/file ops（sandbox 由上面三个平台 crate 提供）
   openbot-mcp        MCP host/client/catalog
   openbot-skills     SKILL.md index/progressive loading
   openbot-memory     memory store/recall
@@ -1501,6 +1596,7 @@ core → model（只依赖规范数据类型；不引入 HTTP/IO）
 core ← capabilities ← actors
 model ← model-grok
 store ← actors
+core ← sandbox-* ← tools
 a2a/gateway ← api
 ```
 
@@ -1516,6 +1612,25 @@ session/
   approvals.rs   resolver/deadline
   recovery.rs    replay/snapshot
 ```
+
+`BotActor` 拆分：
+
+```text
+bot/
+  actor.rs        旧 router（deprecated 兼容）
+  worker.rs       旧路由 turn
+  context.rs      旧路由上下文
+  profile/
+    actor.rs      (bot_id, thread_id) mailbox / 调度 / stop
+    worker.rs     BotTurn 只读工具循环
+    context.rs    soul/发现卡/记忆/最近 Session 的采样
+    tools.rs      bot_search/session_search/remember/dispatch_session/send_bot_message
+    messages.rs   Ingest/Stop/Derived/WorkerDone
+    bus.rs        ProfileBotEvent
+```
+
+`directory.rs`/`approvals.rs` 尚未独立成文件：可见性/层级校验在 `profile/tools.rs`；
+Session 审批中介仍是 M10.4 待做项。
 
 文件规范：
 
@@ -1533,7 +1648,7 @@ session/
 ### 18.1 配置
 
 - `openbot.toml`：server、storage、providers、agents、bots、security、limits、telemetry。
-- `agents/*.toml`：AgentSpec；`bots/*.toml`：BotSpec。
+- `agents/*.toml`：AgentSpec；`bots/*.toml`：BotProfile + SessionTemplate。
 - `skills/*/SKILL.md`；`prompts/`；项目 `AGENTS.md`。
 - 密钥：env/keyring，配置只存 ref。
 - 配置校验失败 fail fast；未知字段告警，不静默忽略。
@@ -1544,8 +1659,9 @@ session/
 data/
   sessions/{session_id}/log-*.jsonl
   sessions/{session_id}/snapshot-*.json.zst
+  bot_threads/{thread_id}/events.jsonl
   artifacts/{sha256}
-  openbot.db              # directory/session/task/memory index
+  openbot.db              # SQLite：session/project/bot/bot_thread 索引
   secrets/                # 只存权限受控的 ref
 ```
 
@@ -1629,8 +1745,8 @@ data/
 | # | 决策 | 理由 | 备选 |
 |---|---|---|---|
 | D1 | AgentSpec 与 AgentActor 分离 | 定义不可变、可版本化；宿主可重启 | 一个 AgentActor 既定义又运行 |
-| D2 | Session 拥有日志，Bot/Agent 只引用 | 避免级联故障；支持远程/迁移 | Bot/Agent 拥有 Session |
-| D3 | Turn 是有界契约，不是循环 | Bot/Session/Compact 共用 runtime | 一个通用 agent loop |
+| D2 | Session 拥有日志，Bot/Agent 只引用；Bot 可作 owner 元数据，但不管理生命周期 | 避免级联故障；支持远程/迁移；owner ≠ lifecycle | Bot/Agent 拥有 Session 生命周期 |
+| D3 | Turn 是有界契约，不是循环；Session/Compact 共用 runtime，BotTurn 独立 | 只读认知与写执行不混状态机 | 一个通用 agent loop/一个 Turn 类型 |
 | D4 | AgentActor 返回 `Arc<ResolvedAgent>` | 避免每工具一跳；重启不影响会话 | 每次工具调用走 AgentActor |
 | D5 | 单写入点 + group commit | 线性一致 + 吞吐 | 多写 + 冲突解决 |
 | D6 | Durable/Ephemeral 分离 | 日志不膨胀；实时流不落盘 | 所有 token 落盘 |
@@ -1645,6 +1761,9 @@ data/
 | D15 | adapter 单次请求，重试归 TurnWorker | 避免隐藏重试/重复输出；turn 层可观测 | 用 `SamplerActor` 重试 |
 | D16 | 能力预检 + 显式降级 | 不支持的能力不会静默丢或 400 | 先发请求再看错误 |
 | D17 | 依赖只允许 pin git/fork 或 vendor | 换机器可构建；可审计 | 本机 path / 跟随 main |
+| D18 | BotThread 与 Session 分离 | 只读认知/社交 ≠ 写执行；避免复用状态机 | 用 Session 兼作 Bot 对话 |
+| D18 | 沙箱策略按平台拆成 sandbox-{mac,linux,win} | 策略文本与平台 API 隔离；组合根按 target 引入；便于独立测试 | 在 tools 里 cfg 三份策略 |
+| D19 | 目录/名称/项目进 SQLite，事件留 JSONL | 可查询、启动不扫目录；日志仍是真相源 | 全量 SQLite / 全量文件 |
 
 ---
 
@@ -1732,4 +1851,4 @@ max_spawn_depth = 1
 
 ---
 
-**一句话总结：Agent 是定义，Session 是执行，Bot 是前台，Supervisor 是目录；Turn 是有界契约；日志是唯一真相；token 不碰磁盘、网络和 actor mailbox。**
+**一句话总结：Agent 是定义，Session 是执行资产，Bot 是自持的只读认知主体，Supervisor 是目录；BotThread 与 Session 是两种身份；记忆和摘要连接 Bot 与 Session；Turn 是有界契约；日志是唯一真相；token 不碰磁盘、网络和 actor mailbox。**

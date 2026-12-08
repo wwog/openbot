@@ -16,6 +16,7 @@ use tokio::sync::{Mutex, RwLock};
 pub enum MemoryScope {
     Global,
     Agent { agent: AgentRef },
+    Bot { bot: BotId },
     Conversation { conversation: ConversationId },
 }
 

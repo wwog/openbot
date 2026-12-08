@@ -10,17 +10,23 @@ use kameo::actor::{Actor, ActorRef, Spawn};
 use kameo::message::{Context, Message};
 use kameo::reply::{DelegatedReply, ReplySender};
 use openbot_core::{
-    AgentRef, AgentSpec, BotId, BotSpec, BotSpecError, CancelReason, Clock, ConversationId, NodeId,
-    SessionId, SessionRecord, SessionSpec, SessionStatus,
+    AgentRef, AgentSpec, ApprovalDecision, ApprovalId, BotId, BotProfile, BotSpec, BotSpecError,
+    BotTurnId, CancelReason, Clock, ConversationId, NodeId, ProjectId, SessionId, SessionOwner,
+    SessionRecord, SessionSpec, SessionStatus,
 };
 use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
 use openbot_store::{
     BindingStore, ConversationStore, MemoryBindingStore, MemoryConversationStore, SessionLog,
-    SessionRecordStore,
+    SessionRecordStore, SharedBotRegistry,
 };
 use openbot_tools::ToolRegistry;
 
 use crate::agent::{AgentActor, AgentCatalog, ProviderResolver, ResolvedAgent, spawn_agent_actor};
+use crate::bot::profile::tools::BotMessenger;
+use crate::bot::profile::{
+    ActorConfig as ProfileBotActorConfig, ChainEnvelope, Ingest as ProfileBotIngest, ParentStopped,
+    ProfileBotActor, ProfileBotBus, ProfileBotInit, ProfileBotStop,
+};
 use crate::bot::{
     BotActor, BotActorConfig, BotBus, BotInit, BotServiceError, BotServices, BotSession,
 };
@@ -95,6 +101,24 @@ pub struct RegisterAgent {
     pub spec: AgentSpec,
 }
 
+/// RegisterAgent 的 Reply 包装。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct RegisterAgentReply {
+    pub result: Result<AgentRef, SupervisorError>,
+}
+
+/// 读取已注册 AgentSpec；供 Bot 构造 SessionTemplate 派生 Agent。
+#[derive(Clone, Debug)]
+pub struct GetAgentSpec {
+    pub agent: AgentRef,
+}
+
+/// GetAgentSpec 的 Reply 包装。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct GetAgentSpecReply {
+    pub result: Result<AgentSpec, SupervisorError>,
+}
+
 /// 注册 BotSpec；同版本同内容幂等。
 #[derive(Clone, Debug)]
 pub struct RegisterBot {
@@ -112,6 +136,20 @@ pub struct EnsureBot {
 #[derive(Clone, Debug, kameo::Reply)]
 pub struct EnsureBotReply {
     pub result: Result<ActorRef<BotActor>, SupervisorError>,
+}
+
+/// 取得/创建某 `(bot_id, thread_id)` 的 Profile Bot actor。
+pub struct EnsureProfileBot {
+    pub profile: Arc<BotProfile>,
+    pub thread_id: ConversationId,
+    pub registry: Option<SharedBotRegistry>,
+    pub bus: ProfileBotBus,
+}
+
+/// EnsureProfileBot 的 Reply 包装。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct EnsureProfileBotReply {
+    pub result: Result<ActorRef<ProfileBotActor>, SupervisorError>,
 }
 
 /// EnsureSession 的 Reply 包装：保留 Agent/Record 错误供网关映射。
@@ -141,6 +179,25 @@ pub struct GetSessionHandle {
 /// 列出本进程已知 session。
 #[derive(Clone, Copy, Debug)]
 pub struct ListSessions;
+
+/// 重命名 session；空字符串表示清除名称。
+#[derive(Clone, Debug)]
+pub struct RenameSession {
+    pub session_id: SessionId,
+    pub name: Option<String>,
+}
+
+/// RenameSession 的 Reply 包装：保留 SessionNotFound 供网关映射 404。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct RenameSessionReply {
+    pub result: Result<SessionInfo, SupervisorError>,
+}
+
+/// 项目删除后把 session 变回自由会话；返回受影响数量。
+#[derive(Clone, Debug)]
+pub struct DetachProject {
+    pub project_id: ProjectId,
+}
 
 /// 归档 session；停止接收并 flush。
 #[derive(Clone, Debug)]
@@ -188,6 +245,7 @@ pub struct SupervisorActor {
     draining: bool,
     bot_specs: HashMap<BotId, Arc<BotSpec>>,
     bots: HashMap<ConversationId, ActorRef<BotActor>>,
+    profile_bots: HashMap<(BotId, ConversationId), ActorRef<ProfileBotActor>>,
     bot_deps: SupervisorBots,
 }
 
@@ -227,6 +285,7 @@ impl Actor for SupervisorActor {
             draining: false,
             bot_specs: HashMap::new(),
             bots: HashMap::new(),
+            profile_bots: HashMap::new(),
             bot_deps,
         };
         for spec in initial_bots {
@@ -264,16 +323,39 @@ impl Actor for SupervisorActor {
 }
 
 impl Message<RegisterAgent> for SupervisorActor {
-    type Reply = Result<AgentRef, SupervisorError>;
+    type Reply = RegisterAgentReply;
 
     async fn handle(
         &mut self,
         msg: RegisterAgent,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.agents
-            .register(msg.spec)
-            .map_err(SupervisorError::Agent)
+        RegisterAgentReply {
+            result: self
+                .agents
+                .register(msg.spec)
+                .map_err(SupervisorError::Agent),
+        }
+    }
+}
+
+impl Message<GetAgentSpec> for SupervisorActor {
+    type Reply = GetAgentSpecReply;
+
+    async fn handle(
+        &mut self,
+        msg: GetAgentSpec,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        GetAgentSpecReply {
+            result: self
+                .agents
+                .get(&msg.agent)
+                .map(|spec| (*spec).clone())
+                .ok_or_else(|| {
+                    SupervisorError::Internal(format!("agent {} is not registered", msg.agent))
+                }),
+        }
     }
 }
 
@@ -337,6 +419,67 @@ impl Message<EnsureBot> for SupervisorActor {
         });
         self.bots.insert(msg.conversation, actor.clone());
         EnsureBotReply { result: Ok(actor) }
+    }
+}
+
+impl Message<EnsureProfileBot> for SupervisorActor {
+    type Reply = EnsureProfileBotReply;
+
+    async fn handle(
+        &mut self,
+        msg: EnsureProfileBot,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.draining {
+            return EnsureProfileBotReply {
+                result: Err(SupervisorError::Draining),
+            };
+        }
+        let key = (msg.profile.id.clone(), msg.thread_id.clone());
+        if let Some(actor) = self.profile_bots.get(&key) {
+            return EnsureProfileBotReply {
+                result: Ok(actor.clone()),
+            };
+        }
+        let Some(agent_spec) = self.agents.get(&msg.profile.agent) else {
+            return EnsureProfileBotReply {
+                result: Err(SupervisorError::Internal(format!(
+                    "bot {} references unregistered agent {}",
+                    msg.profile.id, msg.profile.agent
+                ))),
+            };
+        };
+        let provider = match self.deps.providers.resolve(&agent_spec.model) {
+            Ok(provider) => provider,
+            Err(error) => {
+                return EnsureProfileBotReply {
+                    result: Err(SupervisorError::Agent(error)),
+                };
+            }
+        };
+        let services: Arc<dyn BotServices> = Arc::new(SupervisorBotServices {
+            supervisor: ctx.actor_ref().clone(),
+        });
+        let messenger: Arc<dyn BotMessenger> = Arc::new(SupervisorBotMessenger {
+            supervisor: ctx.actor_ref().clone(),
+            registry: msg.registry.clone(),
+            bus: msg.bus.clone(),
+        });
+        let actor = ProfileBotActor::spawn(ProfileBotInit {
+            profile: msg.profile,
+            thread_id: msg.thread_id.clone(),
+            provider,
+            conversations: self.bot_deps.conversations.clone(),
+            memory: self.bot_deps.memory.clone(),
+            registry: msg.registry,
+            services,
+            messenger,
+            bus: msg.bus,
+            clock: self.deps.clock.clone(),
+            config: ProfileBotActorConfig::default(),
+        });
+        self.profile_bots.insert(key, actor.clone());
+        EnsureProfileBotReply { result: Ok(actor) }
     }
 }
 
@@ -549,9 +692,13 @@ impl Message<Drain> for SupervisorActor {
             .iter()
             .map(|(id, actor)| (id.clone(), actor.clone()))
             .collect::<Vec<_>>();
+        let profile_bots = self.profile_bots.values().cloned().collect::<Vec<_>>();
         let (delegated, sender) = ctx.reply_sender();
         let clock = self.deps.clock.clone();
         tokio::spawn(async move {
+            for actor in &profile_bots {
+                let _ = actor.tell(ProfileBotStop::default()).await;
+            }
             let deadline = clock.now_ms().saturating_add(msg.deadline_ms);
             for (_, actor) in &sessions {
                 let _ = actor
@@ -640,6 +787,81 @@ impl SupervisorActor {
     }
 }
 
+/// 用 Supervisor 把 Bot-to-bot 消息投递给目标 Bot 的新 turn。
+struct SupervisorBotMessenger {
+    supervisor: ActorRef<SupervisorActor>,
+    registry: Option<SharedBotRegistry>,
+    bus: ProfileBotBus,
+}
+
+#[async_trait]
+impl BotMessenger for SupervisorBotMessenger {
+    async fn send_message(
+        &self,
+        target: Arc<BotProfile>,
+        thread_id: ConversationId,
+        text: String,
+        envelope: ChainEnvelope,
+    ) -> Result<BotTurnId, String> {
+        let reply = self
+            .supervisor
+            .ask(EnsureProfileBot {
+                profile: target,
+                thread_id,
+                registry: self.registry.clone(),
+                bus: self.bus.clone(),
+            })
+            .await
+            .map_err(|error| format!("supervisor unavailable: {error}"))?;
+        let actor = reply.result.map_err(|error| error.to_string())?;
+        let reply = actor
+            .ask(ProfileBotIngest::text(text).with_envelope(envelope))
+            .await
+            .map_err(|error| format!("bot actor unavailable: {error}"))?;
+        reply
+            .result
+            .map(|accepted| accepted.turn_id)
+            .map_err(|error| error.to_string())
+    }
+
+    async fn notify_parent_stopped(
+        &self,
+        bot_id: BotId,
+        thread_id: ConversationId,
+        turn_id: BotTurnId,
+        parent_turn_id: BotTurnId,
+    ) -> Result<(), String> {
+        let Some(registry) = &self.registry else {
+            return Ok(());
+        };
+        let Some(record) = registry
+            .get(&bot_id)
+            .await
+            .map_err(|error| format!("bot lookup failed: {error}"))?
+        else {
+            return Ok(());
+        };
+        let reply = self
+            .supervisor
+            .ask(EnsureProfileBot {
+                profile: Arc::new(record.profile),
+                thread_id,
+                registry: self.registry.clone(),
+                bus: self.bus.clone(),
+            })
+            .await
+            .map_err(|error| format!("supervisor unavailable: {error}"))?;
+        let actor = reply.result.map_err(|error| error.to_string())?;
+        actor
+            .tell(ParentStopped {
+                turn_id,
+                parent_turn_id,
+            })
+            .await
+            .map_err(|error| format!("bot actor unavailable: {error}"))
+    }
+}
+
 /// 用 Supervisor 实现 BotServices；Bot task 通过它读目录/建 session/派发。
 pub struct SupervisorBotServices {
     supervisor: ActorRef<SupervisorActor>,
@@ -688,6 +910,111 @@ impl BotServices for SupervisorBotServices {
             other => BotServiceError::Unavailable(other.to_string()),
         })
     }
+
+    async fn cancel(
+        &self,
+        session_id: &SessionId,
+        reason: CancelReason,
+    ) -> Result<(), BotServiceError> {
+        let handle = self
+            .supervisor
+            .ask(GetSessionHandle {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
+            .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
+        handle
+            .cancel(None, Some(reason))
+            .await
+            .map(|_| ())
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))
+    }
+
+    async fn list_owned_sessions(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<Vec<BotSession>, BotServiceError> {
+        let sessions = self
+            .supervisor
+            .ask(ListSessions)
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        Ok(sessions
+            .into_iter()
+            .filter(|info| {
+                matches!(
+                    &info.owner,
+                    SessionOwner::Bot { bot_id: owner } if owner == bot_id
+                )
+            })
+            .map(session_to_bot)
+            .collect())
+    }
+
+    async fn query_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<crate::session::SessionSnapshot, BotServiceError> {
+        let handle = self
+            .supervisor
+            .ask(GetSessionHandle {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
+            .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
+        handle
+            .query()
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))
+    }
+
+    async fn resolve_approval(
+        &self,
+        session_id: &SessionId,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        reason: Option<String>,
+    ) -> Result<bool, BotServiceError> {
+        let handle = self
+            .supervisor
+            .ask(GetSessionHandle {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
+            .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
+        handle
+            .resolve_approval(approval_id, decision, reason)
+            .await
+            .map(|ack| ack.resolved)
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))
+    }
+
+    async fn resolve_agent_spec(&self, agent: &AgentRef) -> Result<AgentSpec, BotServiceError> {
+        let reply = self
+            .supervisor
+            .ask(GetAgentSpec {
+                agent: agent.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        reply
+            .result
+            .map_err(|error| BotServiceError::NotFound(error.to_string()))
+    }
+
+    async fn register_agent(&self, spec: AgentSpec) -> Result<AgentRef, BotServiceError> {
+        let reply = self
+            .supervisor
+            .ask(RegisterAgent { spec })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?;
+        reply
+            .result
+            .map_err(|error| BotServiceError::Rejected(error.to_string()))
+    }
 }
 
 fn session_to_bot(info: SessionInfo) -> BotSession {
@@ -700,82 +1027,13 @@ fn session_to_bot(info: SessionInfo) -> BotSession {
     }
 }
 
-fn spawn_ensure(
-    supervisor: ActorRef<SupervisorActor>,
-    deps: SupervisorDeps,
-    key: String,
-    session_id: SessionId,
-    spec: SessionSpec,
-    agent: Arc<ResolvedAgent>,
-) {
-    let client_key = spec.client_key.clone();
-    tokio::spawn(async move {
-        let result = create_session(&supervisor, &deps, &session_id, &spec, agent).await;
-        let _ = supervisor
-            .tell(EnsureDone {
-                key,
-                client_key,
-                result,
-            })
-            .await;
-    });
-}
+#[path = "supervisor_catalog.rs"]
+mod catalog;
 
-async fn create_session(
-    supervisor: &ActorRef<SupervisorActor>,
-    deps: &SupervisorDeps,
-    session_id: &SessionId,
-    spec: &SessionSpec,
-    agent: Arc<ResolvedAgent>,
-) -> Result<(SessionInfo, ActorRef<SessionActor>), SupervisorError> {
-    let recovered = recover(deps.log.as_ref(), session_id).await?;
-    let status = recovered.state.status;
-    let info = SessionInfo {
-        session_id: session_id.clone(),
-        agent: spec.agent.clone(),
-        status,
-        cwd: spec.cwd.clone(),
-        created_at_ms: deps.clock.now_ms(),
-        node: None,
-    };
-    let record = SessionRecord {
-        id: session_id.clone(),
-        spec: spec.clone(),
-        status,
-        created_at_ms: info.created_at_ms,
-    };
-    deps.records.put(&record).await?;
-    let depth = spec
-        .metadata
-        .get(crate::subagent::SPAWN_DEPTH_KEY)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let host = Arc::new(crate::subagent::ActorToolHost::new(
-        supervisor.clone(),
-        session_id.clone(),
-        spec.agent.clone(),
-        spec.cwd.clone(),
-        depth,
-        agent.spec.limits.max_spawn_depth,
-        deps.log.clone(),
-    ));
-    let actor = SessionActor::spawn(SessionInit {
-        id: session_id.clone(),
-        spec: spec.clone(),
-        agent,
-        log: deps.log.clone(),
-        bus: deps.bus.clone(),
-        clock: deps.clock.clone(),
-        recovery: RecoveredSession {
-            state: recovered.state,
-            interrupted: recovered.interrupted,
-        },
-        config: deps.config.clone(),
-        host: Some(host),
-        depth,
-    });
-    Ok((info, actor))
-}
+#[path = "supervisor_create.rs"]
+mod create;
+
+use create::spawn_ensure;
 
 #[path = "supervisor_placement.rs"]
 mod placement;

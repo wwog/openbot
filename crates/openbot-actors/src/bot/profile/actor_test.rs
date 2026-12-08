@@ -1,0 +1,394 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use kameo::actor::Spawn;
+use openbot_core::{
+    AgentId, AgentRef, BotId, BotLevel, BotProfile, BotScope, BotTurnId, BotVisibility,
+    ConversationId, DiscoveryCard, SessionId, SessionSpec, SessionStatus, SessionTemplate, TurnId,
+};
+use openbot_memory::MemoryStoreMemory;
+use openbot_model::{ModelProvider, ModelToolCall};
+use openbot_store::{BotRegistry, InMemoryBotRegistry, MemoryConversationStore, SharedBotRegistry};
+use openbot_testkit::fake_model::{
+    FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
+    response_with_tool_calls,
+};
+use tokio::sync::broadcast;
+
+use super::*;
+use crate::bot::profile::ParentStopped;
+use crate::bot::profile::chain::ChainEnvelope;
+use crate::bot::profile::tools::BotMessenger;
+use crate::bot::services::{BotServiceError, BotServices, BotSession};
+use crate::session::{Accepted as SessionAccepted, EnqueueTurn};
+
+fn profile() -> Arc<BotProfile> {
+    Arc::new(BotProfile::new(
+        BotId::from_string("bot_1"),
+        1,
+        "Researcher",
+        "You are a careful researcher.",
+        DiscoveryCard::new("A careful researcher.").expect("card"),
+        BotLevel::new(1),
+        BotVisibility::Public,
+        BotScope::default_scope(),
+        AgentRef::new(AgentId::from_string("coder"), 1),
+        SessionTemplate::new(PathBuf::from("/tmp/ws")),
+    ))
+}
+
+#[derive(Default)]
+struct FakeServices {
+    sessions: Mutex<Vec<BotSession>>,
+}
+
+#[async_trait]
+impl BotServices for FakeServices {
+    async fn list_sessions(&self) -> Result<Vec<BotSession>, BotServiceError> {
+        Ok(self.sessions.lock().expect("sessions").clone())
+    }
+
+    async fn ensure_session(&self, spec: SessionSpec) -> Result<BotSession, BotServiceError> {
+        Ok(BotSession {
+            session_id: SessionId::generate(),
+            agent: spec.agent,
+            status: SessionStatus::Active,
+            cwd: spec.cwd,
+            created_at_ms: 0,
+        })
+    }
+
+    async fn dispatch(
+        &self,
+        _session_id: &SessionId,
+        turn: EnqueueTurn,
+    ) -> Result<SessionAccepted, BotServiceError> {
+        Ok(SessionAccepted {
+            turn_id: TurnId::generate(),
+            client_msg_id: turn.client_msg_id,
+            queue_position: 0,
+        })
+    }
+}
+
+struct NoopMessenger;
+
+#[async_trait]
+impl BotMessenger for NoopMessenger {
+    async fn send_message(
+        &self,
+        _target: Arc<BotProfile>,
+        _thread_id: ConversationId,
+        _text: String,
+        _envelope: crate::bot::profile::chain::ChainEnvelope,
+    ) -> Result<BotTurnId, String> {
+        Err("not used in this test".to_owned())
+    }
+
+    async fn notify_parent_stopped(
+        &self,
+        _bot_id: BotId,
+        _thread_id: ConversationId,
+        _turn_id: BotTurnId,
+        _parent_turn_id: BotTurnId,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecordingMessenger {
+    sent: Mutex<Vec<(BotId, String)>>,
+    notified: Mutex<Vec<(BotId, BotTurnId, BotTurnId)>>,
+}
+
+#[async_trait]
+impl BotMessenger for RecordingMessenger {
+    async fn send_message(
+        &self,
+        target: Arc<BotProfile>,
+        _thread_id: ConversationId,
+        text: String,
+        _envelope: crate::bot::profile::chain::ChainEnvelope,
+    ) -> Result<BotTurnId, String> {
+        self.sent
+            .lock()
+            .expect("sent")
+            .push((target.id.clone(), text));
+        Ok(BotTurnId::generate())
+    }
+
+    async fn notify_parent_stopped(
+        &self,
+        bot_id: BotId,
+        _thread_id: ConversationId,
+        turn_id: BotTurnId,
+        parent_turn_id: BotTurnId,
+    ) -> Result<(), String> {
+        self.notified
+            .lock()
+            .expect("notified")
+            .push((bot_id, turn_id, parent_turn_id));
+        Ok(())
+    }
+}
+
+fn init(
+    exchanges: Vec<FakeExchange>,
+) -> (
+    ProfileBotInit,
+    Arc<ProfileBotBus>,
+    Arc<MemoryConversationStore>,
+) {
+    init_with(exchanges, Arc::new(NoopMessenger), None)
+}
+
+fn init_with(
+    exchanges: Vec<FakeExchange>,
+    messenger: Arc<dyn BotMessenger>,
+    registry: Option<SharedBotRegistry>,
+) -> (
+    ProfileBotInit,
+    Arc<ProfileBotBus>,
+    Arc<MemoryConversationStore>,
+) {
+    let provider = Arc::new(FakeModelProvider::new(fake_capabilities(), exchanges));
+    let provider: Arc<dyn ModelProvider> = provider;
+    let conversations = Arc::new(MemoryConversationStore::new());
+    let bus = Arc::new(ProfileBotBus::default());
+    (
+        ProfileBotInit {
+            profile: profile(),
+            thread_id: ConversationId::from_string("thread_1"),
+            provider,
+            conversations: conversations.clone(),
+            memory: Arc::new(MemoryStoreMemory::new()),
+            registry,
+            services: Arc::new(FakeServices::default()),
+            messenger,
+            bus: (*bus).clone(),
+            clock: Arc::new(openbot_core::SystemClock),
+            config: ActorConfig::default(),
+        },
+        bus,
+        conversations,
+    )
+}
+
+async fn next_until(
+    rx: &mut broadcast::Receiver<ProfileBotEvent>,
+    pred: impl Fn(&ProfileBotEvent) -> bool,
+) -> Vec<ProfileBotEvent> {
+    let future = async {
+        let mut events = Vec::new();
+        loop {
+            let event = rx.recv().await.expect("event");
+            let matched = pred(&event);
+            events.push(event);
+            if matched {
+                return events;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .expect("event timeout")
+}
+
+#[tokio::test]
+async fn text_turn_appends_messages_and_replies() {
+    let (init, bus, conversations) =
+        init(vec![FakeExchange::completed(response_with_text("hello"))]);
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let reply = actor.ask(Ingest::text("hi")).await.expect("ingest");
+    assert!(reply.result.is_ok());
+    let events = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Reply { .. })
+    })
+    .await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::Reply { text, .. } if text == "hello"
+    )));
+    let messages = conversations
+        .recent(&ConversationId::from_string("thread_1"), 10)
+        .await
+        .expect("messages");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, openbot_store::ConversationRole::User);
+    assert_eq!(messages[1].role, openbot_store::ConversationRole::Bot);
+}
+
+#[tokio::test]
+async fn tool_call_executes_and_feeds_result_back() {
+    let call = ModelToolCall {
+        id: "call_1".to_owned(),
+        name: "session_search".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let (init, bus, _conversations) = init(vec![
+        FakeExchange::completed(response_with_tool_calls(vec![call])),
+        FakeExchange::completed(response_with_text("done")),
+    ]);
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    actor
+        .ask(Ingest::text("find a session"))
+        .await
+        .expect("ingest");
+    let events = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Reply { .. })
+    })
+    .await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::ToolCall { name, .. } if name == "session_search"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::ToolResult { name, .. } if name == "session_search"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::Reply { text, .. } if text == "done"
+    )));
+}
+
+#[tokio::test]
+async fn stop_cancels_active_turn() {
+    let (init, bus, _conversations) = init(vec![FakeExchange::Hang]);
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let accepted = actor.ask(Ingest::text("hang")).await.expect("ingest");
+    let turn_id = accepted.result.expect("accepted").turn_id;
+    let _ = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Thinking { .. })
+    })
+    .await;
+    let reply = actor
+        .ask(Stop {
+            turn_id: Some(turn_id.clone()),
+            stop_derived_sessions: true,
+        })
+        .await
+        .expect("stop");
+    assert_eq!(reply.stopped, Some(turn_id.clone()));
+    let events = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Stopped { .. })
+    })
+    .await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::Stopped { turn_id: stopped, .. } if stopped == &turn_id
+    )));
+}
+
+#[tokio::test]
+async fn expired_chain_envelope_is_rejected_at_ingest() {
+    let (init, _bus, _conversations) = init(Vec::new());
+    let budget = init.profile.budgets;
+    let actor = ProfileBotActor::spawn(init);
+    let turn_id = BotTurnId::generate();
+    let mut envelope = ChainEnvelope::root(turn_id, 0, &budget);
+    envelope.deadline_ms = 1;
+    let reply = actor
+        .ask(Ingest::text("too late").with_envelope(envelope))
+        .await
+        .expect("ingest");
+    assert!(matches!(
+        reply.result,
+        Err(Rejected::ChainLimit(message)) if message.contains("deadline")
+    ));
+}
+
+#[tokio::test]
+async fn parent_stopped_is_published_without_cancelling() {
+    let (init, bus, _conversations) = init(Vec::new());
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let turn_id = BotTurnId::generate();
+    let parent_turn_id = BotTurnId::generate();
+    actor
+        .tell(ParentStopped {
+            turn_id: turn_id.clone(),
+            parent_turn_id: parent_turn_id.clone(),
+        })
+        .await
+        .expect("tell");
+    let events = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::ParentStopped { .. })
+    })
+    .await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ProfileBotEvent::ParentStopped { turn_id: child, parent_turn_id: parent, .. }
+            if child == &turn_id && parent == &parent_turn_id
+    )));
+}
+
+#[tokio::test]
+async fn stop_notifies_derived_bot_turn_with_parent_stopped() {
+    let registry = Arc::new(InMemoryBotRegistry::new());
+    let peer = BotProfile::new(
+        BotId::from_string("peer"),
+        1,
+        "Peer",
+        "peer soul",
+        DiscoveryCard::new("peer card").expect("card"),
+        BotLevel::new(1),
+        BotVisibility::Public,
+        BotScope::default_scope(),
+        AgentRef::new(AgentId::from_string("coder"), 1),
+        SessionTemplate::new(PathBuf::from("/tmp/ws")),
+    );
+    registry.register(peer).await.expect("peer");
+    let registry_trait: SharedBotRegistry = registry;
+    let messenger = Arc::new(RecordingMessenger::default());
+    let call = ModelToolCall {
+        id: "call_1".to_owned(),
+        name: "send_bot_message".to_owned(),
+        arguments: serde_json::json!({
+            "target_bot_id": "peer",
+            "text": "hello peer"
+        })
+        .to_string(),
+    };
+    let (init, bus, _conversations) = init_with(
+        vec![
+            FakeExchange::completed(response_with_tool_calls(vec![call])),
+            FakeExchange::Hang,
+        ],
+        messenger.clone(),
+        Some(registry_trait),
+    );
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let accepted = actor.ask(Ingest::text("send it")).await.expect("ingest");
+    let parent_turn_id = accepted.result.expect("accepted").turn_id;
+    let _ = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::ToolResult { .. })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor
+        .ask(Stop {
+            turn_id: Some(parent_turn_id.clone()),
+            stop_derived_sessions: true,
+        })
+        .await
+        .expect("stop");
+
+    for _ in 0..50 {
+        if !messenger.notified.lock().expect("notified").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let notified = messenger.notified.lock().expect("notified").clone();
+    assert_eq!(notified.len(), 1, "{notified:?}");
+    assert_eq!(notified[0].0.as_str(), "peer");
+    assert_eq!(notified[0].2, parent_turn_id);
+}

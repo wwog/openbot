@@ -6,18 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use openbot_core::RiskLevel;
+use openbot_core::{RiskLevel, SandboxNetwork};
 use serde_json::{Value, json};
 
 use crate::exec_policy::{apply_additional_permissions, build_argv, classify};
 use crate::exec_session::{self, ExecSession, WaitOutcome};
-use crate::security::{NetworkMode, resolve_workdir, sandboxed_command};
+use crate::security::{resolve_workdir, sandboxed_command};
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
+
+#[path = "exec_result.rs"]
+mod result;
+
+use result::{RunResult, clamp_yield, render_result, token_budget};
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
 const MIN_YIELD_MS: u64 = 250;
 const MAX_YIELD_MS: u64 = 30_000;
-const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 10_000;
 
 /// exec_command 工具；参数与 codex 保持一致。
 pub struct ExecCommandTool {
@@ -130,6 +134,14 @@ impl Tool for ExecCommandTool {
         {
             return RiskLevel::High;
         }
+        if let Some(argv) = crate::command_safety::exec_command_argv(args) {
+            if crate::command_safety::is_dangerous_command(&argv).is_some() {
+                return RiskLevel::High;
+            }
+            if crate::command_safety::is_known_safe_command(&argv) {
+                return RiskLevel::Low;
+            }
+        }
         classify(args.get("cmd").and_then(Value::as_str).unwrap_or(""))
     }
 
@@ -192,11 +204,14 @@ impl Tool for ExecCommandTool {
             None
         };
         let network = match (&proxy, ctx.security.network) {
-            (Some(proxy), _) => NetworkMode::Proxy(proxy.addr()),
-            (None, true) => NetworkMode::Full,
-            (None, false) => NetworkMode::None,
+            (Some(proxy), _) => SandboxNetwork::Proxy(proxy.addr()),
+            (None, true) => SandboxNetwork::Full,
+            (None, false) => SandboxNetwork::Disabled,
         };
-        let mut command = sandboxed_command(&ctx, &argv, &workdir, network, tty)?;
+        let prepared = sandboxed_command(&ctx, &argv, &workdir, network, tty)?;
+        let backend = prepared.backend;
+        let mut command = prepared.command;
+        #[cfg(unix)]
         let pty = if tty {
             Some(
                 crate::pty::open()
@@ -205,6 +220,16 @@ impl Tool for ExecCommandTool {
         } else {
             None
         };
+        #[cfg(not(unix))]
+        let pty = {
+            if tty {
+                return Err(ToolError::Unavailable(
+                    "tty=true is not supported on this platform; retry with tty=false".into(),
+                ));
+            }
+            None::<()>
+        };
+        #[cfg(unix)]
         if let Some((_, slave)) = &pty {
             let fd = crate::pty::raw_fd(slave);
             command
@@ -217,10 +242,19 @@ impl Tool for ExecCommandTool {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
         }
+        #[cfg(not(unix))]
+        {
+            let _ = &pty;
+            command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+        }
         let mut child = command
             .spawn()
             .map_err(|error| ToolError::Internal(format!("failed to spawn command: {error}")))?;
 
+        #[cfg(unix)]
         let session = if let Some((master, slave)) = pty {
             // 子进程已拿到 dup 的 slave fd；父进程关闭原 slave，避免 PTY 永不 EOF。
             drop(slave);
@@ -231,6 +265,7 @@ impl Tool for ExecCommandTool {
                 Some(Box::new(write) as exec_session::SessionStdin),
                 max_bytes,
                 proxy,
+                backend,
             ));
             exec_session::spawn_reader(read, session.clone(), false);
             session
@@ -247,7 +282,28 @@ impl Tool for ExecCommandTool {
                 .stdin
                 .take()
                 .map(|stdin| Box::new(stdin) as exec_session::SessionStdin);
-            let session = Arc::new(ExecSession::new(child, stdin, max_bytes, proxy));
+            let session = Arc::new(ExecSession::new(child, stdin, max_bytes, proxy, backend));
+            exec_session::spawn_reader(stdout, session.clone(), false);
+            exec_session::spawn_reader(stderr, session.clone(), true);
+            session
+        };
+
+        // 非 Unix 没有 PTY 分支；始终走管道。
+        #[cfg(not(unix))]
+        let session = {
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| ToolError::Internal("command stdout missing".into()))?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| ToolError::Internal("command stderr missing".into()))?;
+            let stdin = child
+                .stdin
+                .take()
+                .map(|stdin| Box::new(stdin) as exec_session::SessionStdin);
+            let session = Arc::new(ExecSession::new(child, stdin, max_bytes, proxy, backend));
             exec_session::spawn_reader(stdout, session.clone(), false);
             exec_session::spawn_reader(stderr, session.clone(), true);
             session
@@ -267,6 +323,7 @@ impl Tool for ExecCommandTool {
                     session_id: None,
                     wall_time_seconds: session.wall_time(),
                     original_token_count: None,
+                    backend,
                 }))
             }
             WaitOutcome::Running => {
@@ -281,6 +338,7 @@ impl Tool for ExecCommandTool {
                     session_id: Some(id),
                     wall_time_seconds: session.wall_time(),
                     original_token_count: None,
+                    backend,
                 }))
             }
             WaitOutcome::Cancelled => {
@@ -289,38 +347,6 @@ impl Tool for ExecCommandTool {
             }
         }
     }
-}
-
-fn render_result(result: RunResult) -> ToolOutput {
-    let mut value = json!({
-        "wall_time_seconds": result.wall_time_seconds,
-        "output": result.output,
-    });
-    if let Some(exit_code) = result.exit_code {
-        value["exit_code"] = json!(exit_code);
-    }
-    if let Some(session_id) = result.session_id {
-        value["session_id"] = json!(session_id);
-    }
-    if result.truncated {
-        value["original_token_count"] = json!(result.original_token_count);
-        value["truncated"] = json!(true);
-    }
-    ToolOutput {
-        parts: vec![openbot_model::ContentPart::Text(value.to_string())],
-        is_error: !result.success,
-        truncated: result.truncated,
-    }
-}
-
-struct RunResult {
-    output: String,
-    truncated: bool,
-    exit_code: Option<i32>,
-    success: bool,
-    session_id: Option<u64>,
-    wall_time_seconds: f64,
-    original_token_count: Option<u64>,
 }
 
 /// write_stdin：向已有会话写入字符并返回增量输出。
@@ -419,6 +445,7 @@ impl Tool for WriteStdinTool {
                     session_id: None,
                     wall_time_seconds: session.wall_time(),
                     original_token_count: truncated.then_some(total_bytes / 4),
+                    backend: session.backend,
                 }))
             }
             WaitOutcome::Running => Ok(render_result(RunResult {
@@ -429,6 +456,7 @@ impl Tool for WriteStdinTool {
                 session_id: Some(session_id),
                 wall_time_seconds: session.wall_time(),
                 original_token_count: truncated.then_some(total_bytes / 4),
+                backend: session.backend,
             })),
             WaitOutcome::Cancelled => Err(ToolError::Cancelled),
         }
@@ -437,19 +465,6 @@ impl Tool for WriteStdinTool {
 
 fn pty_error(error: std::io::Error) -> ToolError {
     ToolError::Internal(format!("failed to attach PTY: {error}"))
-}
-
-fn clamp_yield(value: Option<u64>) -> u64 {
-    value
-        .unwrap_or(DEFAULT_YIELD_MS)
-        .clamp(MIN_YIELD_MS, MAX_YIELD_MS)
-}
-
-fn token_budget(value: Option<u64>) -> usize {
-    let tokens = value
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
-    usize::try_from(tokens.saturating_mul(4).min(1_000_000)).unwrap_or(1_000_000)
 }
 
 #[cfg(test)]

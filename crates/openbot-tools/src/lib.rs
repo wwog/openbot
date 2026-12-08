@@ -4,6 +4,7 @@
 
 pub mod apply_patch;
 pub mod codex;
+pub mod command_safety;
 pub mod exec_command;
 mod exec_policy;
 mod exec_session;

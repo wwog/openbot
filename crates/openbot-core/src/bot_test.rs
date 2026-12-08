@@ -93,3 +93,81 @@ fn decision_roundtrips_with_snake_case_action() {
     let back: BotDecision = serde_json::from_value(json).expect("back");
     assert_eq!(back, decision);
 }
+
+fn bot_profile() -> BotProfile {
+    BotProfile::new(
+        BotId::from_string("bot_1"),
+        1,
+        "Researcher",
+        "You are a careful researcher.",
+        DiscoveryCard::new("A researcher who reads before answering.").expect("card"),
+        BotLevel::new(3),
+        BotVisibility::Public,
+        BotScope::default_scope(),
+        AgentRef::new(AgentId::from_string("coder"), 1),
+        SessionTemplate::new(PathBuf::from("/tmp/ws")),
+    )
+}
+
+#[test]
+fn valid_profile_and_card() {
+    let profile = bot_profile();
+    profile.validate().expect("valid");
+    assert_eq!(profile.level.get(), 3);
+    assert_eq!(profile.scope.as_str(), "default");
+    assert!(!profile.memory.session_turn_enabled);
+    let card = profile.card();
+    assert_eq!(card.id, profile.id);
+    assert_eq!(card.description, profile.discovery.description);
+    assert_eq!(card.level, profile.level);
+    assert_eq!(card.visibility, BotVisibility::Public);
+}
+
+#[test]
+fn profile_rejects_invalid_fields() {
+    let mut profile = bot_profile();
+    profile.version = 0;
+    profile.validate().expect_err("version");
+
+    let mut profile = bot_profile();
+    profile.name = "  ".to_owned();
+    profile.validate().expect_err("name");
+
+    let mut profile = bot_profile();
+    profile.soul.clear();
+    profile.validate().expect_err("soul");
+
+    let mut profile = bot_profile();
+    profile.discovery.description = "x".repeat(DiscoveryCard::MAX_DESCRIPTION_CHARS + 1);
+    profile.validate().expect_err("discovery length");
+
+    let mut profile = bot_profile();
+    profile.budgets.max_steps = 0;
+    profile.validate().expect_err("budgets");
+}
+
+#[test]
+fn scope_validation_and_defaults() {
+    assert_eq!(BotScope::default().as_str(), "default");
+    assert!(BotScope::new("team-a_1").is_ok());
+    assert!(BotScope::new("").is_err());
+    assert!(BotScope::new("bad scope").is_err());
+}
+
+#[test]
+fn content_hash_is_stable_and_sensitive() {
+    let profile = bot_profile();
+    let first = profile.compute_content_hash();
+    assert_eq!(first, profile.compute_content_hash());
+    let mut changed = profile.clone();
+    changed.soul.push_str(" Be concise.");
+    assert_ne!(first, changed.compute_content_hash());
+}
+
+#[test]
+fn visibility_roundtrips_as_snake_case() {
+    let json = serde_json::to_value(BotVisibility::Scope).expect("json");
+    assert_eq!(json, serde_json::json!("scope"));
+    let back: BotVisibility = serde_json::from_value(json).expect("back");
+    assert_eq!(back, BotVisibility::Scope);
+}
