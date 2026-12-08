@@ -60,7 +60,7 @@ use bot_threads::{
 use bots_api::{
     bot_memory, bot_sessions, create_bot, delete_bot, get_bot, get_bot_card, list_bots,
 };
-use projects::{create_project, delete_project, get_project, list_projects};
+use projects::{create_project, delete_project, get_project, list_projects, set_project_memory};
 
 const MAX_SESSION_NAME_CHARS: usize = 120;
 const MAX_PROJECT_NAME_CHARS: usize = 80;
@@ -86,6 +86,10 @@ pub fn router(state: GatewayState) -> Router {
         .route(
             "/api/projects/{project_id}",
             get(get_project).delete(delete_project),
+        )
+        .route(
+            "/api/projects/{project_id}/memory",
+            axum::routing::patch(set_project_memory),
         )
         .route("/api/bots", get(list_bots).post(create_bot))
         .route("/api/bots/{bot_id}", get(get_bot).delete(delete_bot))
@@ -237,6 +241,15 @@ pub struct CreateProjectRequest {
     /// 项目默认工作目录；缺省使用 server workspace。
     #[serde(default)]
     pub root_path: Option<PathBuf>,
+    /// 项目可选开启记忆；默认关闭。
+    #[serde(default)]
+    pub memory_enabled: bool,
+}
+
+/// 修改项目记忆开关。
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectMemoryRequest {
+    pub enabled: bool,
 }
 
 /// session 列表过滤；Bot 拥有的 Session 默认不混入 Sessions tab。

@@ -24,8 +24,9 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
 - Bot（M2）：`BotSpec/BotDecision`、`ConversationStore/BindingStore`（内存+文件）、
   `BotActor` Ingest 队列、`emit_decision` 结构化路由、2 轮硬上限、fallback、dispatch/ensure_session、
   显式 session 快路径、Supervisor `RegisterBot/EnsureBot` 接线、HTTP/SSE 入口。
-- Memory（M2）：`MemoryStore` scope/provenance/recall/write，内存+文件实现；Bot 自动召回，
-  `emit_decision.remember` 写入 provenance。
+- Memory（M2）：`MemoryStore` scope/provenance/recall/write，内存+文件实现；按 scope 分目录落
+  `facts.jsonl`/`MEMORY.md`/`memory_summary.md`；Bot 记忆常开自动召回，项目可选开启后项目会话注入
+  Project scope；`remember` 与 turn 显式偏好抽取写入 provenance。
 - A2A（M3）：Agent Card、JSON-RPC `SendMessage/GetTask/CancelTask`、TaskStore
   task↔turn/session/messageId 映射与幂等、INPUT_REQUIRED/COMPLETED/CANCELED/FAILED 状态映射、
   HTTP `/.well-known/agent-card.json` + `POST /a2a`、文件 TaskStore；`SendStreamingMessage/SubscribeToTask`
@@ -159,7 +160,8 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
 - conversation→session 绑定持久化（TTL），最近 20 条消息持久化；新 BotActor 用同一 store 能恢复绑定和上下文。
 - 显式 `target_session` 快路径跳过模型。
 - Supervisor 注册 BotSpec、按 conversation 懒创建 BotActor，`SupervisorBotServices` 完成目录/创建/派发。
-- MemoryStore scope/provenance/recall/write；Bot 自动召回，`remember` 写入来源（bot/message/model）。
+- MemoryStore scope/provenance/recall/write；Bot 自动召回，`remember` 写入来源（bot/message/model）；
+  `ProjectRecord.memory_enabled` 控制项目会话的 Project scope 注入与写入；注入摘要按字符预算截断。
 - HTTP/SSE：`POST /api/bots/{conversation}/messages`、`GET .../messages`、`GET .../events`。
 
 M2 已知边界（不阻塞 M3）：

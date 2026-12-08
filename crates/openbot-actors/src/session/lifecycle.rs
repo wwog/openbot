@@ -120,6 +120,7 @@ impl SessionActor {
             self.config.worker,
             self.host.clone(),
             self.depth,
+            self.memory.clone(),
         );
         let handle = tokio::spawn(worker.run());
         let panic_ref = self.self_ref.clone();
@@ -256,6 +257,25 @@ impl SessionActor {
         let trace = active.turn.trace_id().clone();
         active.cancel.cancel();
         let mut turn = active.turn;
+        // 记忆抽取是旁路副作用：后台 task 先发起，终态仍同步落盘，不被记忆 IO 拖延。
+        if let (Some(memory), Some(user_text)) = (
+            self.memory.clone(),
+            super::memory::last_user_text(&self.state.history),
+        ) {
+            let session_id = self.id.clone();
+            let turn_id = turn_id.clone();
+            let model = self
+                .state
+                .model
+                .clone()
+                .or_else(|| Some(self.agent.spec.model.clone()));
+            let now_ms = self.clock.now_ms();
+            tokio::spawn(async move {
+                memory
+                    .remember_turn(&session_id, &turn_id, &user_text, model, now_ms)
+                    .await;
+            });
+        }
         if let Err(error) = turn.apply(TurnEvent::Finish {
             outcome: outcome.clone(),
         }) {

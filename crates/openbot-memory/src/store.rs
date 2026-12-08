@@ -1,23 +1,78 @@
 //! MemoryStore 端口与内存/文件实现。
-//! provenance 必须由调用方提供；recall 不跨 scope。
-//! 文件实现 append-only，尾部半条丢弃；召回时按关键词命中数 + 时间排序。
+//! provenance 必须由调用方提供；recall 不跨 scope，多 scope 查询由 `recall_many` 合并。
+//! 文件实现按 scope 分目录，append-only 事实 + 可读摘要；尾部半条丢弃。
+//! 不导入 Session/Agent/Provider 逻辑，只接受 id 与文本。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use openbot_core::{AgentRef, BotId, ClientMsgId, ConversationId, MemoryId};
+use openbot_core::{
+    AgentRef, BotId, ClientMsgId, ConversationId, MemoryId, ProjectId, SessionId, TurnId,
+};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
+
+use crate::context::{DEFAULT_MEMORY_SUMMARY_CHARS, render_memory_text};
 
 /// 记忆作用域；查询只命中同一 scope。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MemoryScope {
     Global,
-    Agent { agent: AgentRef },
-    Bot { bot: BotId },
-    Conversation { conversation: ConversationId },
+    Agent {
+        agent: AgentRef,
+    },
+    Bot {
+        bot: BotId,
+    },
+    /// 项目级记忆；只有项目显式开启后才会被召回/写入。
+    Project {
+        project: ProjectId,
+    },
+    Conversation {
+        conversation: ConversationId,
+    },
+}
+
+impl MemoryScope {
+    /// 文件实现的作用域目录；稳定、可读，且只允许安全字符。
+    #[must_use]
+    pub fn storage_key(&self) -> String {
+        match self {
+            Self::Global => "global".to_owned(),
+            Self::Agent { agent } => {
+                format!(
+                    "agents/{}/v{}",
+                    safe_component(agent.id.as_str()),
+                    agent.version
+                )
+            }
+            Self::Bot { bot } => format!("bots/{}", safe_component(bot.as_str())),
+            Self::Project { project } => format!("projects/{}", safe_component(project.as_str())),
+            Self::Conversation { conversation } => {
+                format!("conversations/{}", safe_component(conversation.as_str()))
+            }
+        }
+    }
+}
+
+fn safe_component(value: &str) -> String {
+    let sanitized = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if sanitized.is_empty() {
+        "_".to_owned()
+    } else {
+        sanitized
+    }
 }
 
 /// 记忆来源；审计/删除/回放都靠它。
@@ -26,6 +81,10 @@ pub struct MemoryProvenance {
     pub source: String,
     #[serde(default)]
     pub conversation: Option<ConversationId>,
+    #[serde(default)]
+    pub session_id: Option<SessionId>,
+    #[serde(default)]
+    pub turn_id: Option<TurnId>,
     #[serde(default)]
     pub message_id: Option<ClientMsgId>,
     #[serde(default)]
@@ -40,6 +99,8 @@ impl MemoryProvenance {
         Self {
             source: source.into(),
             conversation: None,
+            session_id: None,
+            turn_id: None,
             message_id: None,
             bot_id: None,
             model: None,
@@ -92,6 +153,8 @@ pub enum MemoryError {
     Io(String),
     #[error("corrupt memory record: {0}")]
     Corrupt(String),
+    #[error("memory scope is not enabled")]
+    ScopeDisabled,
 }
 
 impl From<std::io::Error> for MemoryError {
@@ -112,9 +175,24 @@ pub trait MemoryStore: Send + Sync {
     ) -> Result<Vec<MemoryFact>, MemoryError>;
     async fn list(&self, scope: &MemoryScope, limit: usize)
     -> Result<Vec<MemoryFact>, MemoryError>;
+
+    /// 多 scope 合并召回；用于 Bot/Project 同时命中时只注入一份有上限的上下文。
+    async fn recall_many(
+        &self,
+        scopes: &[MemoryScope],
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemoryFact>, MemoryError> {
+        let mut facts = Vec::new();
+        for scope in scopes {
+            facts.extend(self.recall(scope, query, limit).await?);
+        }
+        Ok(rank(facts, query, limit))
+    }
 }
 
 const MAX_TEXT_CHARS: usize = 16_384;
+const MAX_MEMORY_MARKDOWN_CHARS: usize = 262_144;
 
 fn validate(draft: &MemoryDraft) -> Result<(), MemoryError> {
     let chars = draft.text.trim().chars().count();
@@ -158,6 +236,10 @@ fn rank(mut facts: Vec<MemoryFact>, query: &str, limit: usize) -> Vec<MemoryFact
             .then_with(|| b.created_at_ms.cmp(&a.created_at_ms))
             .then_with(|| b.id.cmp(&a.id))
     });
+    // 同一句话可能同时写进 Bot 与 Project scope；合并召回只能注入一份，
+    // 否则重复事实会吃掉预算，并让模型误以为出现频率更高。排序后保留得分最高的一条。
+    let mut seen = HashSet::new();
+    facts.retain(|fact| seen.insert(fact.text.clone()));
     facts.truncate(limit);
     facts
 }
@@ -179,20 +261,21 @@ impl MemoryStoreMemory {
 impl MemoryStore for MemoryStoreMemory {
     async fn write(&self, draft: MemoryDraft) -> Result<MemoryFact, MemoryError> {
         validate(&draft)?;
+        let text = draft.text.trim().to_owned();
+        let mut facts = self.facts.write().await;
+        let scope_facts = facts.entry(draft.scope.clone()).or_default();
+        if let Some(existing) = scope_facts.iter().find(|fact| fact.text == text) {
+            return Ok(existing.clone());
+        }
         let fact = MemoryFact {
             id: MemoryId::generate(),
             scope: draft.scope,
-            text: draft.text.trim().to_owned(),
+            text,
             provenance: draft.provenance,
             created_at_ms: draft.created_at_ms,
             tags: draft.tags,
         };
-        self.facts
-            .write()
-            .await
-            .entry(fact.scope.clone())
-            .or_default()
-            .push(fact.clone());
+        scope_facts.push(fact.clone());
         Ok(fact)
     }
 
@@ -219,25 +302,37 @@ impl MemoryStore for MemoryStoreMemory {
     }
 }
 
-/// 文件实现：`memory/facts.jsonl`，append + fsync。
+/// 文件实现：每个 scope 独立目录，Codex 式 `MEMORY.md` + `memory_summary.md` + `facts.jsonl`。
+///
+/// - `facts.jsonl` 是唯一的事实写入点；append + fsync，尾部半条在下次写入前截断。
+/// - `MEMORY.md` 是全量可读索引，`memory_summary.md` 是有界可读摘要。
+/// - 写入事实后同步刷新摘要；摘要只用于阅读，不作为召回真相源。
+/// - 读用共享锁、写用独占锁：后台记忆写入不会阻塞同一 turn 的召回。
 #[derive(Debug)]
 pub struct FileMemoryStore {
-    path: PathBuf,
-    write_lock: Mutex<()>,
+    root: PathBuf,
+    write_lock: RwLock<()>,
 }
 
 impl FileMemoryStore {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
-            path: root.into().join("memory").join("facts.jsonl"),
-            write_lock: Mutex::new(()),
+            root: root.into(),
+            write_lock: RwLock::new(()),
         }
     }
 
-    async fn read_facts(&self) -> Result<Vec<MemoryFact>, MemoryError> {
-        let scan = scan(&self.path).await?;
-        Ok(scan.facts)
+    fn scope_dir(&self, scope: &MemoryScope) -> PathBuf {
+        self.root.join("memory").join(scope.storage_key())
+    }
+
+    fn facts_path(&self, scope: &MemoryScope) -> PathBuf {
+        self.scope_dir(scope).join("facts.jsonl")
+    }
+
+    async fn read_scope_facts(&self, scope: &MemoryScope) -> Result<Vec<MemoryFact>, MemoryError> {
+        Ok(scan(&self.facts_path(scope)).await?.facts)
     }
 }
 
@@ -245,23 +340,27 @@ impl FileMemoryStore {
 impl MemoryStore for FileMemoryStore {
     async fn write(&self, draft: MemoryDraft) -> Result<MemoryFact, MemoryError> {
         validate(&draft)?;
-        let _guard = self.write_lock.lock().await;
-        if let Some(parent) = self.path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        let _guard = self.write_lock.write().await;
+        let dir = self.scope_dir(&draft.scope);
+        tokio::fs::create_dir_all(&dir).await?;
+        let path = dir.join("facts.jsonl");
+        let scan = scan(&path).await?;
+        let text = draft.text.trim().to_owned();
+        if let Some(existing) = scan.facts.iter().find(|fact| fact.text == text) {
+            return Ok(existing.clone());
         }
-        let scan = scan(&self.path).await?;
-        let file_len = file_len(&self.path).await?;
+        let file_len = file_len(&path).await?;
         if scan.valid_len < file_len {
             let raw = tokio::fs::OpenOptions::new()
                 .write(true)
-                .open(&self.path)
+                .open(&path)
                 .await?;
             raw.set_len(scan.valid_len).await?;
             raw.sync_data().await?;
         }
         let fact = MemoryFact {
             id: MemoryId::generate(),
-            scope: draft.scope,
+            scope: draft.scope.clone(),
             text: draft.text.trim().to_owned(),
             provenance: draft.provenance,
             created_at_ms: draft.created_at_ms,
@@ -273,12 +372,19 @@ impl MemoryStore for FileMemoryStore {
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&self.path)
+            .open(&path)
             .await?;
         use tokio::io::AsyncWriteExt;
+        if scan.valid_len > 0 && !scan.valid_ends_with_newline {
+            file.write_all(b"\n").await?;
+        }
         file.write_all(line.as_bytes()).await?;
         file.flush().await?;
         file.sync_data().await?;
+
+        let mut facts = scan.facts;
+        facts.push(fact.clone());
+        self.rewrite_summaries(&dir, &facts).await?;
         Ok(fact)
     }
 
@@ -288,14 +394,8 @@ impl MemoryStore for FileMemoryStore {
         query: &str,
         limit: usize,
     ) -> Result<Vec<MemoryFact>, MemoryError> {
-        let _guard = self.write_lock.lock().await;
-        let facts = self
-            .read_facts()
-            .await?
-            .into_iter()
-            .filter(|fact| &fact.scope == scope)
-            .collect();
-        Ok(rank(facts, query, limit))
+        let _guard = self.write_lock.read().await;
+        Ok(rank(self.read_scope_facts(scope).await?, query, limit))
     }
 
     async fn list(
@@ -307,9 +407,54 @@ impl MemoryStore for FileMemoryStore {
     }
 }
 
+impl FileMemoryStore {
+    async fn rewrite_summaries(&self, dir: &Path, facts: &[MemoryFact]) -> Result<(), MemoryError> {
+        let memory_md = render_fact_index(facts);
+        let memory_md = truncate_chars(&memory_md, MAX_MEMORY_MARKDOWN_CHARS);
+        write_atomic(&dir.join("MEMORY.md"), memory_md.as_bytes()).await?;
+        if let Some(summary) = render_memory_text(facts, DEFAULT_MEMORY_SUMMARY_CHARS) {
+            write_atomic(&dir.join("memory_summary.md"), summary.as_bytes()).await?;
+        } else {
+            write_atomic(&dir.join("memory_summary.md"), b"").await?;
+        }
+        Ok(())
+    }
+}
+
+fn render_fact_index(facts: &[MemoryFact]) -> String {
+    let mut text = String::from("# Memory\n\n");
+    let mut ordered = facts.to_vec();
+    ordered.sort_by(|a, b| {
+        a.created_at_ms
+            .cmp(&b.created_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    for fact in ordered {
+        text.push_str(&format!(
+            "- {} — {} (source: {})\n",
+            fact.id,
+            fact.text.replace('\n', " "),
+            fact.provenance.source
+        ));
+    }
+    text
+}
+
+fn truncate_chars(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), MemoryError> {
+    let tmp = path.with_extension(format!("{}.tmp", MemoryId::generate()));
+    tokio::fs::write(&tmp, bytes).await?;
+    tokio::fs::rename(&tmp, path).await?;
+    Ok(())
+}
+
 struct MemoryScan {
     facts: Vec<MemoryFact>,
     valid_len: u64,
+    valid_ends_with_newline: bool,
 }
 
 async fn scan(path: &Path) -> Result<MemoryScan, MemoryError> {
@@ -319,12 +464,14 @@ async fn scan(path: &Path) -> Result<MemoryScan, MemoryError> {
             return Ok(MemoryScan {
                 facts: Vec::new(),
                 valid_len: 0,
+                valid_ends_with_newline: true,
             });
         }
         Err(error) => return Err(error.into()),
     };
     let mut facts = Vec::new();
     let mut valid_len = 0_u64;
+    let mut valid_ends_with_newline = true;
     for segment in contents.split_inclusive('\n') {
         let complete = segment.ends_with('\n');
         let line = segment.strip_suffix('\n').unwrap_or(segment);
@@ -336,6 +483,7 @@ async fn scan(path: &Path) -> Result<MemoryScan, MemoryError> {
             Ok(fact) => {
                 facts.push(fact);
                 valid_len = valid_len.saturating_add(segment.len() as u64);
+                valid_ends_with_newline = complete;
             }
             Err(error) => {
                 if complete {
@@ -345,7 +493,11 @@ async fn scan(path: &Path) -> Result<MemoryScan, MemoryError> {
             }
         }
     }
-    Ok(MemoryScan { facts, valid_len })
+    Ok(MemoryScan {
+        facts,
+        valid_len,
+        valid_ends_with_newline,
+    })
 }
 
 async fn file_len(path: &Path) -> Result<u64, MemoryError> {

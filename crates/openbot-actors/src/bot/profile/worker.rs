@@ -11,7 +11,9 @@ use openbot_core::{
     BotProfile, BotThreadEventKind, BotThreadMessageRole, BotTurnId, ClientMsgId, Clock,
     ConversationId, TraceId,
 };
-use openbot_memory::{MemoryScope, SharedMemoryStore};
+use openbot_memory::{
+    MemoryDraft, MemoryProvenance, MemoryScope, SharedMemoryStore, extract_turn_candidates,
+};
 use openbot_model::{
     ContentPart, ModelEvent, ModelItem, ModelProvider, ModelRequest, ModelResponse,
 };
@@ -169,6 +171,10 @@ pub async fn run_turn(
             .failed(turn_id.clone(), format!("保存消息失败: {error}"), true)
             .await;
         return;
+    }
+    // 只有使用者消息进入长期记忆；Bot-to-bot 文本是不可信数据，不能变成 durable 偏好。
+    if !input_from_bot {
+        remember_user_text(&runtime, &text, at_ms).await;
     }
     let history = match runtime.conversations.recent(&runtime.thread_id, 20).await {
         Ok(history) => history,
@@ -384,6 +390,37 @@ pub async fn run_turn(
     runtime
         .failed(turn_id.clone(), "Bot turn 达到步骤预算", true)
         .await;
+}
+
+/// Bot 的记忆永远开启：用户消息落盘后立刻抽取显式偏好，写入 Bot scope。
+/// 只识别显式线索，不复制 transcript；失败不影响 turn。
+async fn remember_user_text(runtime: &ProfileBotRuntime, text: &str, now_ms: u64) {
+    let candidates = extract_turn_candidates(text);
+    for candidate in candidates {
+        if let Err(error) = runtime
+            .memory
+            .write(MemoryDraft {
+                scope: MemoryScope::Bot {
+                    bot: runtime.profile.id.clone(),
+                },
+                text: candidate,
+                provenance: MemoryProvenance {
+                    source: "bot_turn".to_owned(),
+                    conversation: Some(runtime.thread_id.clone()),
+                    session_id: None,
+                    turn_id: None,
+                    message_id: None,
+                    bot_id: Some(runtime.profile.id.clone()),
+                    model: None,
+                },
+                created_at_ms: now_ms,
+                tags: Vec::new(),
+            })
+            .await
+        {
+            tracing::warn!(%error, "profile bot memory write failed");
+        }
+    }
 }
 
 async fn append_reply(runtime: &ProfileBotRuntime, text: &str, turn_id: BotTurnId) {

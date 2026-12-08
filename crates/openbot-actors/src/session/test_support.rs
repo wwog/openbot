@@ -103,6 +103,7 @@ pub(crate) async fn harness_with(
         config,
         host: None,
         depth: 0,
+        memory: None,
     });
     Harness {
         _dir: dir,

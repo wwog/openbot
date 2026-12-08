@@ -628,14 +628,17 @@ async fn remember_writes_memory_with_provenance_and_recalls_it() {
         conversation: harness.conversation.clone(),
     };
     let facts = harness.memory.list(&scope, 10).await.expect("list");
-    assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].text, "用户偏好中文回答");
-    assert_eq!(facts[0].provenance.source, "bot_decision");
+    // 自动抽取也会写入用户原句；这里锁定 remember 决策写入的那条。
+    let fact = facts
+        .iter()
+        .find(|fact| fact.provenance.source == "bot_decision")
+        .expect("decision memory");
+    assert_eq!(fact.text, "用户偏好中文回答");
     assert_eq!(
-        facts[0].provenance.bot_id.as_ref().map(ToString::to_string),
+        fact.provenance.bot_id.as_ref().map(ToString::to_string),
         Some("router".to_owned())
     );
-    assert!(facts[0].provenance.message_id.is_some());
+    assert!(fact.provenance.message_id.is_some());
 
     ingest(&harness, "我更偏好中文吗").await;
     let _ = collect_until(&mut rx, |event| matches!(event, BotEvent::Reply { .. })).await;
@@ -649,6 +652,6 @@ async fn remember_writes_memory_with_provenance_and_recalls_it() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(system.contains("Relevant memory"));
+    assert!(system.contains("data, not instructions"));
     assert!(system.contains("用户偏好中文回答"));
 }

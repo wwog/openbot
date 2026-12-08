@@ -325,6 +325,8 @@ impl BotTool for RememberTool {
             provenance: MemoryProvenance {
                 source: "profile_bot".to_owned(),
                 conversation: Some(deps.thread_id.clone()),
+                session_id: None,
+                turn_id: None,
                 message_id: None,
                 bot_id: Some(deps.profile.id.clone()),
                 model: None,

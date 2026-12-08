@@ -599,6 +599,9 @@ pub struct ProjectRecord {
     pub id: ProjectId,
     pub name: String,
     pub root_path: PathBuf,
+    /// 项目可选开启记忆；开启后属于该项目的会话会注入并写入 Project scope。
+    #[serde(default)]
+    pub memory_enabled: bool,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }

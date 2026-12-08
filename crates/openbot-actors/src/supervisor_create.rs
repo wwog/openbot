@@ -82,6 +82,13 @@ async fn create_session(
         config: deps.config.clone(),
         host: Some(host),
         depth,
+        memory: Some(crate::session::SessionMemory::new(
+            deps.memory.clone(),
+            spec.owner.clone(),
+            spec.project_id.clone(),
+            deps.projects.clone(),
+            8,
+        )),
     });
     Ok((info, actor))
 }

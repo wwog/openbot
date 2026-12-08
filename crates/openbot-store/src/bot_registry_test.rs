@@ -235,7 +235,7 @@ async fn v1_database_migrates_to_v2_and_accepts_bots() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let bots: i64 = conn
         .query_row("SELECT COUNT(*) FROM bots", [], |row| row.get(0))
         .expect("count");

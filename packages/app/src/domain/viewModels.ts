@@ -44,6 +44,7 @@ export function toProjectView(record: ProjectRecordWire): AgentProjectView {
     botId: '',
     name: record.name,
     path: record.root_path,
+    memoryEnabled: record.memory_enabled,
     sessions: [],
   };
 }

@@ -64,6 +64,7 @@ pub(super) async fn create_project(
         id: ProjectId::generate(),
         name: name.to_owned(),
         root_path: root,
+        memory_enabled: request.memory_enabled,
         created_at_ms: now,
         updated_at_ms: now,
     };
@@ -107,4 +108,26 @@ pub(super) async fn delete_project(
         .await
         .map_err(map_record)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// 切换项目记忆开关；已运行会话在下一 turn 读取最新项目记录，无需重启。
+pub(super) async fn set_project_memory(
+    State(state): State<GatewayState>,
+    Path(project_id): Path<String>,
+    Json(request): Json<ProjectMemoryRequest>,
+) -> Result<Json<ProjectRecord>, ApiError> {
+    let project_id = ProjectId::from_string(project_id);
+    let store = state.projects()?;
+    let mut project = store
+        .get_project(&project_id)
+        .await
+        .map_err(map_record)?
+        .ok_or_else(|| ApiError::not_found(format!("项目 {project_id} 不存在")))?;
+    if project.memory_enabled == request.enabled {
+        return Ok(Json(project));
+    }
+    project.memory_enabled = request.enabled;
+    project.updated_at_ms = now_ms();
+    store.put_project(&project).await.map_err(map_record)?;
+    Ok(Json(project))
 }

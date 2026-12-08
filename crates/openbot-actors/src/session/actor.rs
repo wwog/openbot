@@ -19,6 +19,7 @@ use crate::agent::{ProviderResolver, ResolvedAgent};
 use crate::bus::EventBus;
 
 use super::approvals::{ApprovalInfo, ApprovalRegistry};
+use super::memory::SessionMemory;
 use super::messages::ApprovalRequest;
 use super::recovery::RecoveredSession;
 use super::state::SessionState;
@@ -59,6 +60,8 @@ pub struct SessionInit {
     pub host: Option<Arc<dyn openbot_tools::ToolHost>>,
     /// 当前会话嵌套深度；由 Supervisor 从 SessionSpec metadata 恢复。
     pub depth: u32,
+    /// 会话记忆；Bot owner 始终有 Bot scope，项目 scope 由项目开关决定。
+    pub memory: Option<SessionMemory>,
 }
 
 /// worker 的 durable 回报。
@@ -130,6 +133,7 @@ pub struct SessionActor {
     pub(crate) config: SessionConfig,
     pub(crate) host: Option<Arc<dyn openbot_tools::ToolHost>>,
     pub(crate) depth: u32,
+    pub(crate) memory: Option<SessionMemory>,
 }
 
 impl Actor for SessionActor {
@@ -176,6 +180,7 @@ impl Actor for SessionActor {
             config: init.config,
             host: init.host,
             depth: init.depth,
+            memory: init.memory,
         };
         actor.bootstrap(interrupted);
         Ok(actor)

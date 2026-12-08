@@ -9,7 +9,7 @@ use openbot_core::{
     ConversationId, DiscoveryCard, SessionId, SessionOwner, SessionSpec, SessionStatus,
     SessionTemplate, TurnId,
 };
-use openbot_memory::MemoryStoreMemory;
+use openbot_memory::{MemoryScope, MemoryStore, MemoryStoreMemory};
 use openbot_model::{ModelProvider, ModelToolCall};
 use openbot_store::{BotRegistry, InMemoryBotRegistry, MemoryConversationStore, SharedBotRegistry};
 use openbot_testkit::fake_model::{
@@ -177,13 +177,19 @@ fn init(
     Arc<ProfileBotBus>,
     Arc<MemoryConversationStore>,
 ) {
-    init_with(exchanges, Arc::new(NoopMessenger), None)
+    init_with(
+        exchanges,
+        Arc::new(NoopMessenger),
+        None,
+        Arc::new(MemoryStoreMemory::new()),
+    )
 }
 
 fn init_with(
     exchanges: Vec<FakeExchange>,
     messenger: Arc<dyn BotMessenger>,
     registry: Option<SharedBotRegistry>,
+    memory: Arc<MemoryStoreMemory>,
 ) -> (
     ProfileBotInit,
     Arc<ProfileBotBus>,
@@ -199,7 +205,7 @@ fn init_with(
             thread_id: ConversationId::from_string("thread_1"),
             provider,
             conversations: conversations.clone(),
-            memory: Arc::new(MemoryStoreMemory::new()),
+            memory,
             chain: Arc::new(crate::bot::profile::chain::ChainLedger::new()),
             thread_log: Arc::new(openbot_store::MemoryBotThreadLog::new()),
             registry,
@@ -257,6 +263,47 @@ async fn text_turn_appends_messages_and_replies() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].role, openbot_store::ConversationRole::User);
     assert_eq!(messages[1].role, openbot_store::ConversationRole::Bot);
+}
+
+#[tokio::test]
+async fn bot_authored_messages_are_not_memorized() {
+    let memory = Arc::new(MemoryStoreMemory::new());
+    let (init, bus, _conversations) = init_with(
+        vec![FakeExchange::completed(response_with_text("ok"))],
+        Arc::new(NoopMessenger),
+        None,
+        memory.clone(),
+    );
+    let budget = init.profile.budgets;
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let mut envelope = ChainEnvelope::root(BotTurnId::generate(), 0, &budget);
+    envelope.parent_turn_id = Some(BotTurnId::generate());
+    envelope.deadline_ms = u64::MAX;
+
+    let reply = actor
+        .ask(Ingest::text("以后都用中文回答").with_envelope(envelope))
+        .await
+        .expect("ingest");
+    assert!(reply.result.is_ok());
+    let _ = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Reply { .. })
+    })
+    .await;
+
+    let facts = memory
+        .list(
+            &MemoryScope::Bot {
+                bot: BotId::from_string("bot_1"),
+            },
+            10,
+        )
+        .await
+        .expect("list");
+    assert!(
+        facts.is_empty(),
+        "Bot-to-bot 文本不能被写成 durable 偏好: {facts:?}"
+    );
 }
 
 #[tokio::test]
@@ -484,6 +531,7 @@ async fn stop_notifies_derived_bot_turn_with_parent_stopped() {
         ],
         messenger.clone(),
         Some(registry_trait),
+        Arc::new(MemoryStoreMemory::new()),
     );
     let actor = ProfileBotActor::spawn(init);
     let mut rx = bus.subscribe();

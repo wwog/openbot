@@ -118,6 +118,7 @@ async fn app_with_token(
         initial_agents: vec![spec],
         initial_records: Vec::new(),
         bots,
+        projects: None,
     });
     let state = GatewayState::new(
         supervisor.clone(),
@@ -704,6 +705,7 @@ async fn session_placed_on_remote_node_is_usable_through_local_gateway() {
         ],
         initial_records: Vec::new(),
         bots: SupervisorBots::default(),
+        projects: None,
     });
     let node_id = openbot_core::NodeId::from_string("worker-1");
     app.supervisor
@@ -785,11 +787,22 @@ async fn projects_can_be_created_listed_and_filter_sessions() {
         &app,
         Method::POST,
         "/api/projects",
-        Some(json!({ "name": "openbot", "root_path": root })),
+        Some(json!({ "name": "openbot", "root_path": root, "memory_enabled": true })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{project}");
+    assert_eq!(project["memory_enabled"], true);
     let project_id = project["id"].as_str().expect("project id").to_owned();
+
+    let (status, updated) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/projects/{project_id}/memory"),
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["memory_enabled"], false);
 
     let (status, projects) = call(&app, Method::GET, "/api/projects", None).await;
     assert_eq!(status, StatusCode::OK);

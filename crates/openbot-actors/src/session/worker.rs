@@ -21,6 +21,7 @@ use crate::agent::ResolvedAgent;
 use crate::bus::EventBus;
 
 use super::actor::{SessionActor, WorkerEvent};
+use super::memory::SessionMemory;
 use super::messages::ApprovalRequest;
 
 /// worker 重试配置；adapter 单次请求，重试只在这里发生。
@@ -96,6 +97,7 @@ pub struct TurnWorker {
     pub(crate) config: WorkerConfig,
     pub(crate) host: Option<Arc<dyn openbot_tools::ToolHost>>,
     pub(crate) depth: u32,
+    pub(crate) memory: Option<SessionMemory>,
 }
 
 impl TurnWorker {
@@ -115,6 +117,7 @@ impl TurnWorker {
         config: WorkerConfig,
         host: Option<Arc<dyn openbot_tools::ToolHost>>,
         depth: u32,
+        memory: Option<SessionMemory>,
     ) -> Self {
         Self {
             session_id,
@@ -130,6 +133,7 @@ impl TurnWorker {
             config,
             host,
             depth,
+            memory,
         }
     }
 
@@ -141,6 +145,8 @@ impl TurnWorker {
             "turn model resolved"
         );
         self.publish_status(TurnState::Sampling, "正在准备模型请求…可取消");
+        // 记忆在每个 turn 启动时读取一次；同一 turn 内工具循环复用同一摘要，保持前缀稳定。
+        let memory = self.load_memory().await;
         let mut step = 0_u32;
         let mut final_text = String::new();
         loop {
@@ -152,7 +158,7 @@ impl TurnWorker {
                 return;
             }
             step += 1;
-            let context = self.build_context();
+            let context = self.build_context(memory.as_deref());
             self.report(WorkerReport::ContextAssembled {
                 token_count: context.token_count,
                 prompt_hash: context.prompt_hash.clone(),

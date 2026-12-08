@@ -434,7 +434,7 @@ Session tool call → ApprovalRequested
 | Bot Profile | SQLite `bots` | 目录/查询数据 |
 | BotThread 索引 | SQLite `bot_threads` | 列表/过滤/最近 |
 | BotThread 事件 | JSONL `data/bot_threads/{thread_id}/events.jsonl` | append-only 真相源 |
-| Bot 记忆 | JSONL `data/memory/facts.jsonl` | 现有 MemoryStore |
+| Bot 记忆 | 按 scope 分目录的 `data/memory/{bots,projects,...}/facts.jsonl` + `MEMORY.md`/`memory_summary.md` | 现有 MemoryStore |
 | Session 目录 | SQLite `sessions` + owner 列 | 现有目录 |
 | Session 事件 | JSONL `data/sessions/{id}/events.jsonl` | 现有 |
 

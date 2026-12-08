@@ -35,6 +35,7 @@ import { EmptyState } from '../EmptyState/EmptyState'
 import { MetricStrip } from '../MetricStrip/MetricStrip'
 import { Markdown } from '../MessageStream/Markdown'
 import { StatusDot } from '../StatusDot/StatusDot'
+import { Switch } from '../Switch/Switch'
 import { TextField } from '../TextField/TextField'
 import { ToolList } from '../ToolList/ToolList'
 import { UsageMeter, usageTotal } from '../UsageMeter/UsageMeter'
@@ -66,6 +67,8 @@ export interface ProjectHomeProps {
   onOpenBot?: (botId: string) => void
   onRename: (name: string) => Promise<void> | void
   onDelete: () => Promise<void> | void
+  /** 切换项目记忆；已运行会话下一 turn 生效。 */
+  onToggleMemory?: (enabled: boolean) => Promise<void> | void
   onToggleTool?: (name: string, enabled: boolean) => void
   onRevealPath: (path: string) => void
   onCopy: (text: string) => void
@@ -149,6 +152,7 @@ export function ProjectHome({
   onOpenBot,
   onRename,
   onDelete,
+  onToggleMemory,
   onToggleTool,
   onRevealPath,
   onCopy,
@@ -746,6 +750,22 @@ export function ProjectHome({
                   <span className={styles.settingValue}>
                     {defaultModelLabel ?? t('project.runtimeDefault')}
                   </span>
+                </div>
+                <div className={styles.settingRow}>
+                  <div className={styles.settingText}>
+                    <span className={styles.settingTitle}>
+                      {t('project.memoryEnabledLabel')}
+                    </span>
+                    <span className={styles.settingHint}>
+                      {t('project.memoryEnabledHint')}
+                    </span>
+                  </div>
+                  <Switch
+                    checked={project.memoryEnabled ?? false}
+                    onChange={(enabled) => void onToggleMemory?.(enabled)}
+                    disabled={!onToggleMemory}
+                    label={t('project.memoryEnabledLabel')}
+                  />
                 </div>
                 <div className={styles.settingRow}>
                   <div className={styles.settingText}>

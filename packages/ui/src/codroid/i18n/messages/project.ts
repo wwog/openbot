@@ -70,6 +70,10 @@ export const projectZh = {
   'project.defaultModel': '默认模型',
   'project.defaultModelHint': '单个会话可以覆盖；这里只展示继承值',
   'project.runtimeDefault': '运行时默认',
+  'project.memoryEnabledLabel': '启用项目记忆',
+  'project.memoryEnabledHint': '开启后项目内会话会注入并写入项目记忆',
+  'project.memoryEnabledOn': '已开启',
+  'project.memoryEnabledOff': '已关闭',
   'project.memoryBudgetLabel': '记忆预算',
   'project.memoryBudgetHint': '项目 wiki 的文档上限与注入 token',
   'project.memoryBudget': '{docs} 篇 · {tokens} tok',
@@ -183,6 +187,11 @@ export const projectEn: Record<keyof typeof projectZh, string> = {
   'project.defaultModelHint':
     'Individual sessions can override this; this shows the inherited value',
   'project.runtimeDefault': 'Runtime default',
+  'project.memoryEnabledLabel': 'Project memory',
+  'project.memoryEnabledHint':
+    'When enabled, sessions in this project inject and write project memory',
+  'project.memoryEnabledOn': 'On',
+  'project.memoryEnabledOff': 'Off',
   'project.memoryBudgetLabel': 'Memory budget',
   'project.memoryBudgetHint':
     'Document limit and injected tokens for the project wiki',

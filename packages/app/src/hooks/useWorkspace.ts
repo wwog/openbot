@@ -21,7 +21,12 @@ export interface WorkspaceData {
   error: string | null;
   refresh: () => Promise<void>;
   createSession: (input: CreateSessionInput) => Promise<SessionInfoWire | null>;
-  createProject: (name: string, rootPath?: string) => Promise<ProjectRecordWire | null>;
+  createProject: (
+    name: string,
+    rootPath?: string,
+    memoryEnabled?: boolean,
+  ) => Promise<ProjectRecordWire | null>;
+  setProjectMemory: (projectId: string, enabled: boolean) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
 }
 
@@ -85,16 +90,32 @@ export function useWorkspace(client: WorkspaceClient | null): WorkspaceData {
   );
 
   const createProject = useCallback(
-    async (name: string, rootPath?: string) => {
+    async (name: string, rootPath?: string, memoryEnabled?: boolean) => {
       if (!client) return null;
       try {
-        const created = await client.createProject(name, rootPath);
+        const created = await client.createProject(name, rootPath, memoryEnabled);
         setProjects((previous) => [...previous, created]);
         setError(null);
         return created;
       } catch (failure) {
         setError(failure instanceof Error ? failure.message : '创建项目失败');
         return null;
+      }
+    },
+    [client],
+  );
+
+  const setProjectMemory = useCallback(
+    async (projectId: string, enabled: boolean) => {
+      if (!client) return;
+      try {
+        const updated = await client.setProjectMemory(projectId, enabled);
+        setProjects((previous) =>
+          previous.map((item) => (item.id === projectId ? updated : item)),
+        );
+        setError(null);
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : '更新项目记忆失败');
       }
     },
     [client],
@@ -126,6 +147,7 @@ export function useWorkspace(client: WorkspaceClient | null): WorkspaceData {
     refresh,
     createSession,
     createProject,
+    setProjectMemory,
     deleteProject,
   };
 }

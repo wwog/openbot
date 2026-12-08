@@ -39,6 +39,7 @@ async fn session_round_trip_preserves_name_and_project() {
             id: project.clone(),
             name: "openbot".into(),
             root_path: PathBuf::from("/tmp/workspace"),
+            memory_enabled: false,
             created_at_ms: 1,
             updated_at_ms: 1,
         })
@@ -51,6 +52,71 @@ async fn session_round_trip_preserves_name_and_project() {
     assert_eq!(loaded.spec.project_id.as_ref(), Some(&project));
     assert_eq!(loaded.status, SessionStatus::Active);
     assert_eq!(store.list().await.unwrap(), vec![record]);
+}
+
+#[tokio::test]
+async fn project_memory_flag_round_trips() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    let project = ProjectRecord {
+        id: ProjectId::generate(),
+        name: "memory".into(),
+        root_path: PathBuf::from("/tmp/memory"),
+        memory_enabled: true,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    store.put_project(&project).await.unwrap();
+    let loaded = store.get_project(&project.id).await.unwrap().unwrap();
+    assert!(loaded.memory_enabled);
+    assert_eq!(loaded, project);
+}
+
+#[tokio::test]
+async fn v2_database_migrates_projects_memory_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("openbot.db");
+    {
+        let conn = rusqlite::Connection::open(&path).expect("create v2 db");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL UNIQUE,
+                 root_path TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             );
+             INSERT INTO projects (id, name, root_path, created_at_ms, updated_at_ms)
+             VALUES ('proj_legacy', 'legacy', '/tmp/legacy', 1, 1);
+             PRAGMA user_version = 2;",
+        )
+        .expect("seed v2 schema");
+    }
+
+    let store = SqliteStore::open(&path).expect("migrate v2 to v3");
+    let project = store
+        .get_project(&ProjectId::from_string("proj_legacy"))
+        .await
+        .expect("get")
+        .expect("legacy project");
+    assert!(!project.memory_enabled, "旧项目默认关闭记忆");
+
+    let mut updated = project;
+    updated.memory_enabled = true;
+    updated.updated_at_ms = 2;
+    store.put_project(&updated).await.expect("enable memory");
+    let reloaded = store
+        .get_project(&updated.id)
+        .await
+        .expect("get")
+        .expect("project");
+    assert!(reloaded.memory_enabled);
+
+    let version: i64 = {
+        let conn = rusqlite::Connection::open(&path).expect("reopen");
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version")
+    };
+    assert_eq!(version, SCHEMA_VERSION);
 }
 
 #[tokio::test]
@@ -70,6 +136,7 @@ async fn projects_are_unique_by_name() {
         id: ProjectId::generate(),
         name: "openbot".into(),
         root_path: PathBuf::from("/tmp/openbot"),
+        memory_enabled: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     };
@@ -88,6 +155,7 @@ async fn deleting_project_detaches_sessions() {
         id: ProjectId::generate(),
         name: "p".into(),
         root_path: PathBuf::from("/tmp/p"),
+        memory_enabled: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     };

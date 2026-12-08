@@ -71,6 +71,7 @@ async fn remote_supervisor(exchanges: Vec<FakeExchange>, approval: ApprovalPolic
         initial_agents: vec![spec],
         initial_records: Vec::new(),
         bots: SupervisorBots::default(),
+        projects: None,
     });
     RemoteSetup {
         supervisor,
@@ -119,6 +120,7 @@ async fn local_supervisor() -> (ActorRef<SupervisorActor>, Arc<MemorySessionLog>
         initial_agents: Vec::new(),
         initial_records: Vec::new(),
         bots: SupervisorBots::default(),
+        projects: None,
     });
     (supervisor, log, bus)
 }

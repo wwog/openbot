@@ -165,13 +165,20 @@ impl TurnWorker {
         }
     }
 
-    pub(crate) fn build_context(&self) -> super::context::BuiltContext {
+    pub(crate) fn build_context(&self, memory: Option<&str>) -> super::context::BuiltContext {
         let capabilities = self.provider.capabilities();
         ContextBuilder::new(
             capabilities.max_context_tokens,
             self.agent.spec.limits.max_output_tokens,
         )
-        .build(&self.agent.spec, &self.agent.skills, &self.history)
+        .build(&self.agent.spec, &self.agent.skills, &self.history, memory)
+    }
+
+    /// 记忆召回是 turn 启动时的一次 IO；失败降级为无记忆，不阻塞采样。
+    pub(crate) async fn load_memory(&self) -> Option<String> {
+        let memory = self.memory.as_ref()?;
+        let query = super::memory::last_user_text(&self.history)?;
+        memory.context(&query).await
     }
 
     fn should_retry(&self, error: &ModelError, emitted: bool, attempt: u32) -> bool {

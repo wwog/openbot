@@ -142,6 +142,7 @@ async fn kill9_partial_tail_is_truncated_inflight_interrupted_and_legacy_schema_
         initial_agents: vec![agent],
         initial_records: vec![record],
         bots: SupervisorBots::default(),
+        projects: None,
     });
 
     let mut restored = false;

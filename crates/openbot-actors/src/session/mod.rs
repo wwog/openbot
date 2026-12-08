@@ -7,6 +7,7 @@ mod commands;
 mod context;
 mod handle;
 mod lifecycle;
+mod memory;
 mod messages;
 mod recovery;
 mod reports;
@@ -25,6 +26,7 @@ pub use actor::{
 pub use approvals::ApprovalInfo;
 pub use context::{BuiltContext, ContextBuilder};
 pub use handle::{SessionHandle, SessionHandleError};
+pub use memory::{SessionMemory, last_user_text};
 pub use messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
     DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,

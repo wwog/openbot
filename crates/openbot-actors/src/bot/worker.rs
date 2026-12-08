@@ -8,7 +8,9 @@ use openbot_core::{
     BotDecision, BotDecisionAction, BotSpec, ClientMsgId, Clock, ConversationId, SessionId,
     SessionSpec, TraceId,
 };
-use openbot_memory::{MemoryDraft, MemoryProvenance, MemoryScope, MemoryStore};
+use openbot_memory::{
+    MemoryDraft, MemoryProvenance, MemoryScope, MemoryStore, extract_turn_candidates,
+};
 use openbot_model::{ContentPart, ModelItem, ModelProvider, ModelRequest};
 use openbot_store::{Binding, BindingStore, BotStoreError, ConversationRole, ConversationStore};
 use tokio_util::sync::CancellationToken;
@@ -76,6 +78,7 @@ pub async fn run_turn(
         conversation: runtime.conversation.clone(),
         message: user_message.clone(),
     });
+    remember_user_text(&runtime, &text, at_ms).await;
 
     if let Some(session_id) = target_session {
         runtime.publish(BotEvent::Decision {
@@ -237,6 +240,8 @@ async fn execute_decision(
             provenance: MemoryProvenance {
                 source: "bot_decision".to_owned(),
                 conversation: Some(runtime.conversation.clone()),
+                session_id: None,
+                turn_id: None,
                 message_id: Some(client_msg_id.clone()),
                 bot_id: Some(runtime.spec.id.clone()),
                 model: Some(runtime.spec.model.model.clone()),
@@ -300,6 +305,35 @@ async fn execute_decision(
                 }
             };
             dispatch_to(runtime, session.session_id, text).await;
+        }
+    }
+}
+
+/// 旧 BotActor 以 conversation 为记忆边界；写入时机与 Profile Bot 一致：用户消息落盘后抽取。
+async fn remember_user_text(runtime: &BotRuntime, text: &str, now_ms: u64) {
+    for candidate in extract_turn_candidates(text) {
+        if let Err(error) = runtime
+            .memory
+            .write(MemoryDraft {
+                scope: MemoryScope::Conversation {
+                    conversation: runtime.conversation.clone(),
+                },
+                text: candidate,
+                provenance: MemoryProvenance {
+                    source: "bot_turn".to_owned(),
+                    conversation: Some(runtime.conversation.clone()),
+                    session_id: None,
+                    turn_id: None,
+                    message_id: None,
+                    bot_id: Some(runtime.spec.id.clone()),
+                    model: Some(runtime.spec.model.model.clone()),
+                },
+                created_at_ms: now_ms,
+                tags: Vec::new(),
+            })
+            .await
+        {
+            tracing::warn!(%error, "bot memory write failed");
         }
     }
 }

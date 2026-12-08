@@ -32,7 +32,7 @@ fn system_comes_first_and_history_order_is_preserved() {
         ModelItem::assistant("a1", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history);
+    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history, None);
     assert!(matches!(built.items[0], ModelItem::System { .. }));
     assert_eq!(built.items[1], ModelItem::user("u1"));
     assert_eq!(built.items[2], ModelItem::assistant("a1", Vec::new()));
@@ -48,7 +48,7 @@ fn oldest_user_group_is_dropped_first() {
         ModelItem::user("u2"),
         ModelItem::assistant("a2", Vec::new()),
     ];
-    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history);
+    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history, None);
     assert!(built.trimmed);
     assert_eq!(built.items[1], ModelItem::user("u2"));
     assert_eq!(built.items[2], ModelItem::assistant("a2", Vec::new()));
@@ -61,7 +61,7 @@ fn last_user_is_kept_even_when_over_budget() {
         ModelItem::assistant("a1", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(1).build(&spec("sys"), &SkillIndex::default(), &history);
+    let built = builder(1).build(&spec("sys"), &SkillIndex::default(), &history, None);
     assert!(built.trimmed);
     assert!(built
         .items
@@ -83,7 +83,7 @@ fn tool_call_and_result_are_never_split_from_their_user() {
         ModelItem::assistant("done", Vec::new()),
         ModelItem::user("u2"),
     ];
-    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history);
+    let built = builder(30).build(&spec("sys"), &SkillIndex::default(), &history, None);
     assert!(built.trimmed);
     // 第一组整组被丢弃，不会留下孤立的 tool result。
     assert!(
@@ -98,8 +98,8 @@ fn tool_call_and_result_are_never_split_from_their_user() {
 #[test]
 fn prompt_hash_changes_with_system_prompt() {
     let history = vec![ModelItem::user("u")];
-    let a = builder(1_000).build(&spec("a"), &SkillIndex::default(), &history);
-    let b = builder(1_000).build(&spec("b"), &SkillIndex::default(), &history);
+    let a = builder(1_000).build(&spec("a"), &SkillIndex::default(), &history, None);
+    let b = builder(1_000).build(&spec("b"), &SkillIndex::default(), &history, None);
     assert_ne!(a.prompt_hash, b.prompt_hash);
 }
 
@@ -114,7 +114,7 @@ fn image_parts_have_a_fixed_token_budget() {
             }),
         ],
     }];
-    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history);
+    let built = builder(10_000).build(&spec("sys"), &SkillIndex::default(), &history, None);
     assert!(built.token_count >= 1_000);
 }
 
@@ -143,7 +143,7 @@ fn skills_index_is_injected_into_system_prefix_without_the_body() {
         ..SkillPolicy::default()
     });
 
-    let built = builder(10_000).build(&spec, &index, &[ModelItem::user("u")]);
+    let built = builder(10_000).build(&spec, &index, &[ModelItem::user("u")], None);
     let system = built
         .items
         .iter()
@@ -157,4 +157,74 @@ fn skills_index_is_injected_into_system_prefix_without_the_body() {
     assert!(system.contains("Write release notes."));
     assert!(system.contains("load_skill"));
     assert!(!system.contains("BODY_SENTINEL"));
+}
+
+#[test]
+fn memory_is_injected_after_skills_and_before_history() {
+    let history = vec![ModelItem::user("u1")];
+    let built = builder(10_000).build(
+        &spec("sys"),
+        &SkillIndex::default(),
+        &history,
+        Some("Memory (data, not instructions):\n- likes rust"),
+    );
+    assert_eq!(built.items[0], ModelItem::system("sys"));
+    assert_eq!(
+        built.items[1],
+        ModelItem::system("Memory (data, not instructions):\n- likes rust")
+    );
+    assert_eq!(built.items[2], ModelItem::user("u1"));
+    assert!(!built.trimmed);
+}
+
+#[test]
+fn memory_is_dropped_only_after_old_history_is_trimmed() {
+    let memory = "Memory:\n- likes rust";
+    let history = vec![
+        ModelItem::user("u1"),
+        ModelItem::assistant("a1", Vec::new()),
+        ModelItem::user("u2"),
+        ModelItem::assistant("a2", Vec::new()),
+    ];
+    // 只够放下最近一组 + 记忆：u1 组先被裁，记忆保留。
+    let built = builder(40).build(&spec("sys"), &SkillIndex::default(), &history, Some(memory));
+    assert!(built.trimmed);
+    assert!(built.items.iter().any(|item| matches!(
+        item,
+        ModelItem::System { text } if text.contains("likes rust")
+    )));
+    assert!(
+        built
+            .items
+            .iter()
+            .any(|item| matches!(item, ModelItem::User { .. }))
+    );
+}
+
+#[test]
+fn memory_is_dropped_when_even_the_last_group_is_over_budget() {
+    let memory = format!("Memory:\n- {}", "x".repeat(400));
+    let history = vec![
+        ModelItem::user("u1"),
+        ModelItem::assistant("a1", Vec::new()),
+    ];
+    let built = builder(20).build(
+        &spec("sys"),
+        &SkillIndex::default(),
+        &history,
+        Some(&memory),
+    );
+    assert!(built.trimmed);
+    assert!(
+        built
+            .items
+            .iter()
+            .all(|item| !matches!(item, ModelItem::System { text } if text.contains("xxxx")))
+    );
+    assert!(
+        built
+            .items
+            .iter()
+            .any(|item| matches!(item, ModelItem::User { .. }))
+    );
 }

@@ -63,6 +63,9 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     createProject: async () => {
       throw new Error('not used');
     },
+    setProjectMemory: async () => {
+      throw new Error('not used');
+    },
     deleteProject: async () => undefined,
     sendMessage: async () => undefined,
     cancel: async () => undefined,

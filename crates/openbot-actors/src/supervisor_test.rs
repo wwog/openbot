@@ -95,6 +95,7 @@ async fn fixture_with(
         initial_agents: vec![spec],
         initial_records,
         bots,
+        projects: None,
     });
     Fixture {
         _dir: dir,

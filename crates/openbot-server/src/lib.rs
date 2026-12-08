@@ -283,6 +283,7 @@ pub async fn compose_with(
         initial_agents: vec![agent],
         initial_records,
         bots,
+        projects: Some(projects.clone()),
     });
     let a2a_service = A2aService::new(
         supervisor.clone(),

@@ -16,7 +16,7 @@ use tokio::sync::RwLock;
 
 use crate::records::{RecordError, SessionRecordStore};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// SQLite 存储；同一文件可被多个句柄打开（WAL）。
 #[derive(Clone)]
@@ -144,6 +144,14 @@ fn migrate(conn: &Connection) -> Result<(), RecordError> {
              );
              CREATE INDEX IF NOT EXISTS bot_threads_updated_at ON bot_threads(updated_at_ms);
              PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
+    if version < 3 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN memory_enabled INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 3;
              COMMIT;",
         )?;
     }
@@ -301,16 +309,18 @@ impl ProjectStore for SqliteStore {
         let record = record.clone();
         self.call(move |conn| {
             conn.execute(
-                "INSERT INTO projects (id, name, root_path, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO projects (id, name, root_path, memory_enabled, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(id) DO UPDATE SET
                      name = excluded.name,
                      root_path = excluded.root_path,
+                     memory_enabled = excluded.memory_enabled,
                      updated_at_ms = excluded.updated_at_ms",
                 params![
                     record.id.as_str(),
                     record.name,
                     record.root_path.to_string_lossy(),
+                    i64::from(record.memory_enabled),
                     i64::try_from(record.created_at_ms).unwrap_or(i64::MAX),
                     i64::try_from(record.updated_at_ms).unwrap_or(i64::MAX),
                 ],
@@ -324,7 +334,7 @@ impl ProjectStore for SqliteStore {
         let id = project.to_string();
         self.call(move |conn| {
             conn.query_row(
-                "SELECT id, name, root_path, created_at_ms, updated_at_ms
+                "SELECT id, name, root_path, memory_enabled, created_at_ms, updated_at_ms
                  FROM projects WHERE id = ?1",
                 params![id],
                 row_to_project,
@@ -338,7 +348,7 @@ impl ProjectStore for SqliteStore {
     async fn list_projects(&self) -> Result<Vec<ProjectRecord>, RecordError> {
         self.call(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id, name, root_path, created_at_ms, updated_at_ms
+                "SELECT id, name, root_path, memory_enabled, created_at_ms, updated_at_ms
                  FROM projects ORDER BY created_at_ms, id",
             )?;
             let rows = statement
@@ -364,8 +374,9 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
         id: ProjectId::from_string(row.get::<_, String>(0)?),
         name: row.get(1)?,
         root_path: PathBuf::from(row.get::<_, String>(2)?),
-        created_at_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+        memory_enabled: row.get::<_, i64>(3)? != 0,
+        created_at_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
     })
 }
 

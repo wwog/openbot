@@ -35,12 +35,16 @@ impl ContextBuilder {
     }
 
     /// 历史已包含当前 user input；这里只追加 system 前缀并裁剪。
+    ///
+    /// 记忆作为最后一个 system 槽位（架构 §8.6 第 5 项）。超预算时先裁最旧的
+    /// user 组，仍超出再整体丢弃记忆；这样不会为了保留记忆而拆散最近的 tool 往返。
     #[must_use]
     pub fn build(
         &self,
         spec: &AgentSpec,
         skills: &SkillIndex,
         history: &[ModelItem],
+        memory: Option<&str>,
     ) -> BuiltContext {
         let mut system = spec
             .prompt
@@ -65,13 +69,21 @@ impl ContextBuilder {
         if !skills_index.trim().is_empty() {
             system.push(ModelItem::system(skills_index));
         }
+        let memory_item = memory
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| ModelItem::system(text.to_owned()));
+        if let Some(item) = &memory_item {
+            system.push(item.clone());
+        }
 
         let budget = self
             .max_context_tokens
             .saturating_sub(self.output_reserve)
             .saturating_sub(self.tool_schema_reserve)
             .max(1);
-        let system_tokens = system.iter().map(estimate_item_tokens).sum::<u64>();
+        let has_memory = memory_item.is_some();
+        let mut system_tokens = system.iter().map(estimate_item_tokens).sum::<u64>();
         let mut groups = group_by_user(history);
         let mut trimmed = false;
         let mut history_tokens = groups
@@ -79,10 +91,16 @@ impl ContextBuilder {
             .flat_map(|group| group.iter())
             .map(estimate_item_tokens)
             .sum::<u64>();
+        // 架构 §8.6：超预算先压缩/裁旧 turn，再裁 memory，最后保留最近输入。
         while system_tokens + history_tokens > budget && groups.len() > 1 {
             let removed = groups.remove(0);
             history_tokens -= removed.iter().map(estimate_item_tokens).sum::<u64>();
             trimmed = true;
+        }
+        if system_tokens + history_tokens > budget && has_memory {
+            system.pop();
+            trimmed = true;
+            system_tokens = system.iter().map(estimate_item_tokens).sum::<u64>();
         }
 
         let mut items = system;

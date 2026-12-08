@@ -640,6 +640,10 @@ on_stop(outcome)     → 提交终态，恰好一次
 - `ContextSnapshot { seq, token_count, prompt_hash }` 入事件；完整 prompt 只进 debug artifact。
 - tokenizer 结果缓存；同一消息不重复 tokenize。
 - memory recall 并行 + deadline；超时降级。
+- 记忆 scope 由运行时策略解析：Bot 始终使用 `Bot` scope；Session 附带 `Project` scope 仅当
+  `ProjectRecord.memory_enabled` 为真。每 turn 重读项目记录，开关切换无需重启会话。
+- 注入文本有字符上限（默认 8k，约 2k token）；超预算按 §8.6 先裁旧 turn，再整体丢弃 memory，
+  最后只保留最近输入。
 
 ### 8.7 工具执行
 
@@ -787,7 +791,7 @@ EventEnvelope {
 | `BotThreadStore` | BotThread 索引 + 事件日志 | SQLite 索引 + JSONL 事件 |
 | `RoutingStore` | conversation→session 绑定（deprecated，M10 迁移） | SQLite |
 | `TaskStore` | A2A task/幂等 | SQLite |
-| `MemoryStore` | 长期事实/召回 | JSONL 事实 + 可选向量索引 |
+| `MemoryStore` | 长期事实/召回 | 按 scope 分目录的 `facts.jsonl` + `MEMORY.md` / `memory_summary.md` |
 | `ArtifactStore` | 大输出/文件 | 本地内容寻址目录/S3 |
 | `SecretStore` | 密钥引用 | env/keyring |
 
@@ -1538,6 +1542,7 @@ enum ModelErrorKind {
 - Session 不向 Bot 要上下文；Bot 不向 Session 要内部状态。
 - Bot 只读用户可见消息/摘要，不读 reasoning/tool trace。
 - Memory 带 provenance；写入有 scope；不复制 transcript。
+- Bot 记忆始终开启（Bot scope）；项目记忆默认关闭，项目开启后项目内 Session 注入并写入 Project scope。
 - 跨 session 不共享对话上下文；需要共享时走 MemoryStore/Agent 级 memory scope。
 
 ---

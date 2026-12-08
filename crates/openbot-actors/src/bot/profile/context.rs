@@ -128,9 +128,14 @@ pub fn workspace_snapshot(
         text.push_str("- memory: none\n");
     } else {
         text.push_str("- memory:\n");
-        for fact in memories.iter().take(5) {
-            let snippet = fact.text.chars().take(200).collect::<String>();
-            text.push_str(&format!("  - [{}] {}\n", fact.id, snippet));
+        let rendered = openbot_memory::MemoryContext::new(
+            memories,
+            openbot_memory::DEFAULT_MEMORY_SUMMARY_CHARS,
+        )
+        .text_owned()
+        .unwrap_or_default();
+        for line in rendered.lines() {
+            text.push_str(&format!("  {line}\n"));
         }
     }
     if pending_approvals.is_empty() {

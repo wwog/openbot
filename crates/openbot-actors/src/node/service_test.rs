@@ -45,6 +45,7 @@ async fn service() -> SupervisorNodeService {
         initial_agents: vec![spec],
         initial_records: Vec::new(),
         bots: SupervisorBots::default(),
+        projects: None,
     });
     SupervisorNodeService::new(
         supervisor,

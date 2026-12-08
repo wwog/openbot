@@ -54,6 +54,8 @@ pub struct SupervisorInit {
     pub initial_records: Vec<SessionRecord>,
     /// Bot 控制面依赖与初始 BotSpec。
     pub bots: SupervisorBots,
+    /// 项目目录；Session 每 turn 读取 memory_enabled，切换后无需重启。
+    pub projects: Option<Arc<dyn openbot_store::ProjectStore>>,
 }
 
 /// Bot 控制面依赖；默认内存实现，组合根可换文件实现。
@@ -98,6 +100,8 @@ struct SupervisorDeps {
     providers: Arc<dyn ProviderResolver>,
     tools: Arc<ToolRegistry>,
     config: SessionConfig,
+    memory: SharedMemoryStore,
+    projects: Option<Arc<dyn openbot_store::ProjectStore>>,
 }
 
 #[path = "supervisor_types.rs"]
@@ -287,6 +291,8 @@ impl Actor for SupervisorActor {
             providers: init.providers,
             tools: init.tools,
             config: init.config,
+            memory: bot_deps.memory.clone(),
+            projects: init.projects,
         };
         let mut agents = AgentCatalog::new();
         for spec in init.initial_agents {

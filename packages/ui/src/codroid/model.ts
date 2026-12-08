@@ -135,6 +135,8 @@ export interface ProjectView {
   botId: string
   name: string
   path?: string
+  /** 项目可选开启记忆；开启后项目内会话注入 Project scope。 */
+  memoryEnabled?: boolean
   unread?: number
   pinned?: boolean
   muted?: boolean

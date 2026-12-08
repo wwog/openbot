@@ -71,6 +71,7 @@ pub async fn fixture(
         initial_agents: vec![spec],
         initial_records: Vec::new(),
         bots: SupervisorBots::default(),
+        projects: None,
     });
     let service = A2aService::new(
         supervisor.clone(),

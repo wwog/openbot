@@ -42,6 +42,8 @@ export interface ProjectRecordWire {
   id: string;
   name: string;
   root_path: string;
+  /** 项目可选开启记忆；开启后属于该项目的会话会注入 Project scope。 */
+  memory_enabled: boolean;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -259,7 +261,8 @@ export interface WorkspaceClient {
   ): Promise<{ ok: boolean; error?: string }>;
   createSession(input: CreateSessionInput): Promise<SessionInfoWire>;
   renameSession(sessionId: string, name: string): Promise<SessionInfoWire>;
-  createProject(name: string, rootPath?: string): Promise<ProjectRecordWire>;
+  createProject(name: string, rootPath?: string, memoryEnabled?: boolean): Promise<ProjectRecordWire>;
+  setProjectMemory(projectId: string, enabled: boolean): Promise<ProjectRecordWire>;
   deleteProject(projectId: string): Promise<void>;
   sendMessage(
     sessionId: string,
@@ -416,10 +419,20 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
         body: JSON.stringify({ name }),
       }),
 
-    createProject: (name, rootPath) =>
+    createProject: (name, rootPath, memoryEnabled) =>
       request<ProjectRecordWire>('/api/projects', {
         method: 'POST',
-        body: JSON.stringify({ name, root_path: rootPath }),
+        body: JSON.stringify({
+          name,
+          root_path: rootPath,
+          memory_enabled: memoryEnabled ?? false,
+        }),
+      }),
+
+    setProjectMemory: (projectId, enabled) =>
+      request<ProjectRecordWire>(`/api/projects/${projectId}/memory`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
       }),
 
     async deleteProject(projectId) {
