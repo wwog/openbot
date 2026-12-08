@@ -1,0 +1,142 @@
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.row[data-role="user"] {
+  justify-content: flex-end;
+}
+
+.avatar {
+  display: flex;
+  flex: none;
+  padding-bottom: 2px;
+  --avatar-ring: var(--bg-main);
+}
+
+.column {
+  display: flex;
+  min-width: 0;
+  max-width: 72%;
+  flex-direction: column;
+}
+
+.row[data-role="user"] .column {
+  align-items: flex-end;
+}
+
+.bubbleRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bubble {
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--r-xl);
+  background: var(--bubble-assistant);
+  color: var(--bubble-assistant-text);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.row[data-role="user"] .bubble {
+  background: var(--bubble-user);
+  color: var(--bubble-user-text);
+}
+
+/* 用户气泡是深底浅字（浅色主题），常规的半透明黑/白选区落在气泡上几乎看不见。
+   这里把前景色和背景色互换，两个主题下都有清晰的高亮。 */
+.row[data-role="user"] .bubble::selection,
+.row[data-role="user"] .bubble *::selection {
+  background: var(--bubble-user-text);
+  color: var(--bubble-user);
+}
+
+.paragraph {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.paragraph + .paragraph {
+  margin-top: 8px;
+}
+
+.reasoning {
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.reasoningSummary {
+  cursor: pointer;
+  color: var(--text-tertiary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.reasoningBody {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 0 4px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.row[data-role="user"] .meta {
+  justify-content: flex-end;
+}
+
+/* 发送 / 执行失败：附着在消息末尾的红色感叹号，悬停看详情，点击重发。 */
+.retry {
+  display: flex;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+}
+
+.retry:hover {
+  opacity: 0.85;
+  transform: scale(1.08);
+}
+
+.system {
+  display: flex;
+  justify-content: center;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}

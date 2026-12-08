@@ -1,0 +1,79 @@
+// useWorkspace 的加载与增删测试：用内存 fake client 验证刷新覆盖、创建合并与失败上报。
+// 不启动定时器（10s 轮询在用例内不会触发）；不覆盖 UI 选中逻辑。
+
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  SessionInfoWire,
+  WorkspaceClient,
+} from '../protocol/workspace';
+import { useWorkspace } from './useWorkspace';
+
+function session(id: string): SessionInfoWire {
+  return {
+    session_id: id,
+    agent: { id: 'coder', version: 1 },
+    status: 'idle',
+    cwd: '/tmp/ws',
+    created_at_ms: 1,
+    owner: { kind: 'user' },
+  };
+}
+
+function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
+  return {
+    listBots: async () => [],
+    listProjects: async () => [],
+    listSessions: async () => [],
+    createSession: async () => session('created'),
+    renameSession: async (id) => session(id),
+    createProject: async (name) => ({
+      id: 'proj',
+      name,
+      root_path: '/tmp/ws',
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    }),
+    deleteProject: async () => undefined,
+    sendMessage: async () => undefined,
+    cancel: async () => undefined,
+    resolveApproval: async () => undefined,
+    subscribe: () => () => undefined,
+    ...overrides,
+  };
+}
+
+describe('useWorkspace', () => {
+  it('loads bots, projects and sessions', async () => {
+    const client = fakeClient({ listSessions: async () => [session('s1')] });
+    const { result } = renderHook(() => useWorkspace(client));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.sessions.map((item) => item.session_id)).toEqual(['s1']);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('merges a created session to the front', async () => {
+    const client = fakeClient({ listSessions: async () => [session('old')] });
+    const { result } = renderHook(() => useWorkspace(client));
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1));
+
+    await act(async () => {
+      const created = await result.current.createSession({ name: 'new' });
+      expect(created?.session_id).toBe('created');
+    });
+    expect(result.current.sessions.map((item) => item.session_id)).toEqual([
+      'created',
+      'old',
+    ]);
+  });
+
+  it('reports load failures without dropping previous data', async () => {
+    const listSessions = vi.fn(async () => {
+      throw new Error('网关离线');
+    });
+    const client = fakeClient({ listSessions });
+    const { result } = renderHook(() => useWorkspace(client));
+    await waitFor(() => expect(result.current.error).toBe('网关离线'));
+    expect(result.current.loading).toBe(false);
+  });
+});

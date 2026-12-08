@@ -1,0 +1,142 @@
+/* 代码块：两层表面（bar 略亮、正文深），圆角 12，横向滚动。 */
+
+.cx-code {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--cx-card-border);
+  border-radius: var(--cx-radius-md);
+  background: var(--cx-code-bg);
+  box-shadow: var(--cx-shadow-card);
+}
+
+.cx-code__bar {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--cx-border-soft);
+  background: color-mix(in srgb, var(--cx-card) 60%, transparent);
+}
+
+.cx-code__lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--cx-muted);
+  font-size: var(--cx-text-xs);
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.cx-code__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cx-code__btn {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: var(--cx-radius-xs);
+  color: var(--cx-muted);
+  transition: background var(--cx-fast) var(--cx-ease), color var(--cx-fast) var(--cx-ease);
+}
+
+.cx-code__btn:hover {
+  background: var(--cx-hover);
+  color: var(--cx-text);
+}
+
+.cx-code__check {
+  color: var(--cx-green);
+}
+
+.cx-code__pre {
+  max-height: 520px;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  color: var(--cx-text-secondary);
+  font-family: var(--cx-font-mono);
+  font-size: 13px;
+  line-height: 1.62;
+  tab-size: 2;
+  white-space: pre;
+  overscroll-behavior-x: contain;
+}
+
+.cx-code[data-collapsed="true"] .cx-code__pre {
+  max-height: 360px;
+  overflow-y: hidden;
+}
+
+.cx-code[data-collapsed="true"] .cx-code__pre::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 56px;
+  background: linear-gradient(to bottom, transparent, var(--cx-code-bg));
+  pointer-events: none;
+}
+
+.cx-code__more {
+  width: 100%;
+  padding: 9px 14px 10px;
+  border-top: 1px solid var(--cx-border-soft);
+  color: var(--cx-text-secondary);
+  font-size: var(--cx-text-sm);
+  text-align: left;
+}
+
+.cx-code__more:hover {
+  background: var(--cx-hover);
+  color: var(--cx-text);
+}
+
+/* highlight.js token palette：跟随主题令牌，不引入外部主题 CSS。
+   迁移自 codroid 现有 Markdown 调色板，保证两处代码块视觉一致。 */
+.cx-code .hljs-comment,
+.cx-code .hljs-quote {
+  color: color-mix(in oklab, var(--cx-text) 42%, transparent);
+  font-style: italic;
+}
+
+.cx-code .hljs-keyword,
+.cx-code .hljs-selector-tag,
+.cx-code .hljs-built_in,
+.cx-code .hljs-name {
+  color: var(--info);
+}
+
+.cx-code .hljs-string,
+.cx-code .hljs-attr,
+.cx-code .hljs-symbol,
+.cx-code .hljs-template-tag {
+  color: var(--cx-green-text);
+}
+
+.cx-code .hljs-number,
+.cx-code .hljs-literal,
+.cx-code .hljs-variable,
+.cx-code .hljs-title {
+  color: var(--cx-yellow);
+}
+
+.cx-code .hljs-type,
+.cx-code .hljs-class,
+.cx-code .hljs-function,
+.cx-code .hljs-section {
+  color: color-mix(in oklab, var(--info) 78%, var(--cx-text));
+}
+
+.cx-code .hljs-meta,
+.cx-code .hljs-tag {
+  color: var(--cx-faint);
+}

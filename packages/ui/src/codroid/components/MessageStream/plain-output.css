@@ -1,0 +1,10 @@
+/* 纯文本输出：与正文同栏，不加额外缩进。 */
+
+.cx-plain {
+  min-width: 0;
+}
+
+.cx-plain .cx-code__pre {
+  font-size: 13px;
+  line-height: 1.7;
+}

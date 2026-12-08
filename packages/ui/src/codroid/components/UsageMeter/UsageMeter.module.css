@@ -1,0 +1,106 @@
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.track {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--fill-quaternary);
+}
+
+.track[data-empty="true"] {
+  background: var(--fill-quaternary);
+}
+
+.input,
+.output {
+  height: 100%;
+  transform-origin: left center;
+  animation: usageGrow 620ms var(--ease-out) both;
+}
+
+.input {
+  background: var(--text-primary);
+  opacity: 0.82;
+}
+
+.output {
+  background: var(--text-primary);
+  opacity: 0.38;
+  animation-delay: 90ms;
+}
+
+.legend {
+  display: grid;
+  margin: 0;
+  gap: 6px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.entry {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.entry dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}
+
+.entry dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--text-primary);
+}
+
+.entry[data-tone="input"] .swatch {
+  opacity: 0.82;
+}
+
+.entry[data-tone="output"] .swatch {
+  opacity: 0.38;
+}
+
+.entry[data-tone="muted"] dt {
+  color: var(--text-tertiary);
+}
+
+.entry[data-tone="muted"] dd {
+  color: var(--text-tertiary);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+@keyframes usageGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}

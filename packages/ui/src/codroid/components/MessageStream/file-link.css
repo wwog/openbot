@@ -1,0 +1,37 @@
+/* 行内文件引用：图标与文件名用强调蓝，行号降一档。 */
+
+.cx-file-link {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--cx-accent);
+  font-weight: 450;
+  text-decoration: none;
+  vertical-align: baseline;
+}
+
+.cx-file-link svg {
+  flex: 0 0 auto;
+  align-self: center;
+  transform: translateY(1px);
+}
+
+.cx-file-link__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-file-link__line {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--cx-accent) 72%, var(--cx-muted));
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+.cx-file-link:hover {
+  color: var(--cx-accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

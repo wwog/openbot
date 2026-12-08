@@ -1,0 +1,248 @@
+/* 应用层布局：三栏工作区与右侧调度面板。
+   设计令牌来自 Codroid 的 .appRoot；这里只补窗口高度与插槽尺寸。 */
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.appRoot {
+  height: 100%;
+}
+
+.ob-mainPane {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ob-stack {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ob-stack > *:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ob-panel {
+  display: flex;
+  flex: 0 0 380px;
+  flex-direction: column;
+  width: 380px;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.ob-panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 56px;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.ob-panelTitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.ob-panelBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+  padding: var(--sp-3);
+  overflow: auto;
+}
+
+.ob-taskCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ob-taskCard > button:last-child {
+  width: 100%;
+}
+
+.ob-panelToggle {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 30;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.08);
+}
+
+.ob-panelToggle:hover {
+  background: var(--bg-hover);
+}
+
+.ob-iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ob-iconButton:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ob-sidebarRows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-1) var(--sp-2);
+}
+
+.ob-sidebarHint {
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.ob-sidebarHint code {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  word-break: break-all;
+}
+
+.ob-sidebarHint p {
+  margin: 0 0 4px;
+}
+
+.ob-chatPage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.ob-chatPage > *:last-child {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ob-banner {
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  z-index: 20;
+  max-width: min(560px, 80%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--bg-elevated));
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  transform: translateX(-50%);
+}
+
+.ob-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+}
+
+.ob-pageHead {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--sp-4);
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: var(--sp-5) var(--sp-6) var(--sp-3);
+}
+
+.ob-pageTitles h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-xl);
+  font-weight: 500;
+}
+
+.ob-pagePath {
+  margin: 4px 0 0;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  word-break: break-all;
+}
+
+.ob-pageBody {
+  flex: 1 1 auto;
+  padding: 0 var(--sp-6) var(--sp-8);
+}
+
+.ob-pageSessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--sp-2);
+}
+
+.ob-settingsList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: var(--sp-2) 0 var(--sp-5);
+}
+
+.ob-settingsList > div {
+  display: flex;
+  gap: var(--sp-4);
+  align-items: baseline;
+}
+
+.ob-settingsList dt {
+  width: 96px;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+
+.ob-settingsList dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+
+.ob-dangerText {
+  color: var(--danger);
+}

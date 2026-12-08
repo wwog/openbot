@@ -1,0 +1,238 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.card {
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.22));
+  border-radius: 12px;
+  background: var(--surface, rgba(127, 127, 127, 0.06));
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.title {
+  font-size: 13px;
+  color: var(--text, currentColor);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: 11px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.statusPill {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 7px;
+  border-radius: 9px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.95));
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.running {
+  color: #2f7cf6;
+  background: rgba(47, 124, 246, 0.12);
+}
+
+.done {
+  color: #1f9d61;
+  background: rgba(31, 157, 97, 0.12);
+}
+
+.failed {
+  color: #d14343;
+  background: rgba(209, 67, 67, 0.12);
+}
+
+.waiting {
+  color: #a8731c;
+  background: rgba(168, 115, 28, 0.12);
+}
+
+.todoList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.todoItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text, currentColor);
+}
+
+.todoText {
+  line-height: 18px;
+}
+
+.todoItem[data-status="completed"] .todoText {
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+  text-decoration: line-through;
+}
+
+.todoMark {
+  flex: 0 0 14px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.todoMark[data-status="in_progress"] {
+  color: #2f7cf6;
+}
+
+.todoMark[data-status="completed"] {
+  color: #1f9d61;
+}
+
+.stepList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+}
+
+.clickable {
+  cursor: pointer;
+  border-radius: 7px;
+  padding-inline: 4px;
+}
+
+.clickable:hover {
+  background: rgba(127, 127, 127, 0.1);
+}
+
+.stepMark {
+  flex: 0 0 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.stepMark[data-status="running"] {
+  color: #2f7cf6;
+}
+
+.stepMark[data-status="done"] {
+  color: #1f9d61;
+}
+
+.stepMark[data-status="failed"],
+.stepMark[data-status="blocked"] {
+  color: #d14343;
+}
+
+.stepBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.stepTitle {
+  font-size: 12px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepSummary {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.95));
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.explanation {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.action {
+  border: 0;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #2f7cf6;
+  background: rgba(47, 124, 246, 0.1);
+  cursor: pointer;
+}
+
+.action:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.notice {
+  margin: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.notice[data-level="error"] {
+  color: #d14343;
+}
+
+.notice[data-level="warning"] {
+  color: #a8731c;
+}
+
+.notice[data-level="success"] {
+  color: #1f9d61;
+}

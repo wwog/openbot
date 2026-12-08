@@ -1,0 +1,130 @@
+.row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  /* 不能裁切：glissé 的分段控件 / 滑块 / 开关在按压时会抬成透镜并向外
+     扩大 8px，overflow:hidden 会把抬起后的玻璃削成一条直线。
+     水波纹由 RippleLayer 自己那层 overflow:hidden 收住，不会溢出。 */
+  overflow: visible;
+  border-radius: var(--r-sm);
+  color: var(--text-primary);
+  text-align: start;
+  transition:
+    background 200ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+button.row:active:not(:disabled) {
+  transform: scale(0.985);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+button.row:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+button.row:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.row[data-selected="true"] {
+  background: var(--bg-active);
+  animation: settingsSelect 300ms var(--ease-spring);
+}
+
+@keyframes settingsSelect {
+  from {
+    transform: scale(0.985);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.row[data-selected="true"] .icon {
+  color: var(--text-secondary);
+}
+
+.label {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.valueWrap {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+.value {
+  overflow: hidden;
+  max-width: 240px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  overflow: hidden;
+  max-width: 240px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accessory {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  overflow: visible;
+  color: var(--text-tertiary);
+}
+
+.chevron {
+  display: flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.disabled {
+  opacity: 0.5;
+}
+
+.destructive .label {
+  color: var(--danger);
+}
+
+/* 行内放分段控件 / 滑块 / 开关时，给透镜抬起留垂直余量：
+   控件 28px，抬起外扩 8px（每侧），行高至少 44px 才容得下。
+   行本身 overflow: visible，所以即使超出也不会被裁切，这里只是让间距更好看。 */
+.row:has(:is(.lg-segmented, .lg-slider, .lg-switch)) {
+  min-height: 48px;
+  padding-block: 10px;
+}

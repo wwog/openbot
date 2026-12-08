@@ -1,0 +1,12 @@
+/* 占满整行的下拉：glissé 的 .lg-select 是 inline-flex，原生 select 只按文字
+   宽度撑开，表单列右侧一大片点不到。宽模式让 select 撑满外壳。 */
+
+.block {
+  display: flex;
+  width: 100%;
+}
+
+.block > select {
+  width: 100%;
+  flex: 1 1 auto;
+}

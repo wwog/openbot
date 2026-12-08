@@ -1,0 +1,153 @@
+.header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  min-height: 56px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  background: transparent;
+  -webkit-app-region: drag;
+}
+
+/* 整条头部就是一枚胶囊：返回键、身份、信息按钮都长在它里面。
+   材质由 glissé 的 Glass 提供（折射、描边、高光），这里只定义尺寸与排布。
+   有返回键时左内边距收紧，让返回键成为胶囊圆角的一部分。 */
+.capsule {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  -webkit-app-region: no-drag;
+  font: inherit;
+  color: inherit;
+}
+
+.capsule[data-has-back="true"] {
+  padding-left: 4px;
+}
+
+/* 页面在胶囊下面滑动时，实时背景折射每帧都要重算；过渡期间关掉滤镜，
+   胶囊外观几乎不变，但不会拖住路由动画。 */
+.capsule[data-animating="true"] {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 返回键：胶囊内侧左端的圆形键，与胶囊同心。 */
+.back {
+  display: flex;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  -webkit-app-region: no-drag;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    transform 200ms var(--ease-spring);
+}
+
+.back:hover {
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+}
+
+.back:active {
+  transform: scale(var(--press-scale));
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+/* 身份区：头像 + 名称 + 上下文；可点时进资料页。 */
+.identity {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.identity {
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.avatarWrap {
+  display: flex;
+  flex: none;
+}
+
+.title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle {
+  overflow: hidden;
+  max-width: 180px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.6;
+}
+
+/* 信息键：胶囊内侧右端。 */
+.info {
+  display: flex;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  -webkit-app-region: no-drag;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    transform 200ms var(--ease-spring);
+}
+
+.info:hover {
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+}
+
+.info:active {
+  transform: scale(var(--press-scale));
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+@media (max-width: 620px) {
+  .subtitle {
+    display: none;
+  }
+}

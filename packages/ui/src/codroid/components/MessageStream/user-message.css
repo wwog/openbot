@@ -1,0 +1,37 @@
+/* 用户气泡：右对齐，最大 82% 栏宽；正文按 Markdown 排版。 */
+
+.cx-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 2px 0;
+}
+
+.cx-user__bubble {
+  max-width: min(82%, 700px);
+  padding: 10px 15px;
+  border-radius: var(--cx-radius-lg) var(--cx-radius-lg) 5px var(--cx-radius-lg);
+  background: var(--cx-user-bubble);
+  color: var(--cx-user-text);
+  font-size: var(--cx-text-base);
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+
+.cx-user__bubble .cx-md {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.cx-user__bubble .cx-md .cx-md__code {
+  background: color-mix(in oklab, var(--cx-user-text) 10%, transparent);
+  color: inherit;
+}
+
+@media (max-width: 720px) {
+  .cx-user__bubble {
+    max-width: 92%;
+  }
+}

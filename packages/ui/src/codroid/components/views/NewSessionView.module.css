@@ -1,0 +1,136 @@
+.view {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  background: var(--bg-main);
+}
+
+.stage {
+  position: relative;
+  display: flex;
+  width: min(760px, 100%);
+  min-height: 100%;
+  flex-direction: column;
+  justify-content: center;
+  margin: 0 auto;
+  padding: 56px 24px 40px;
+}
+
+.cancel {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+
+.cancel:hover {
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+}
+
+.hero {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 26px;
+  text-align: center;
+}
+
+.greeting {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: clamp(23px, 3.6vw, 32px);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.context {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+
+.contextIcon {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.contextTitle {
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contextSubtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.separator {
+  opacity: 0.6;
+}
+
+.composerBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Composer 在草稿页里是居中内容的一部分，不再贴底并铺底色。 */
+.composer {
+  padding: 0;
+  background: transparent;
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.suggestion {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-pill);
+  background: var(--glass-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.suggestion:hover {
+  background: var(--glass-bg-hover);
+  color: var(--text-primary);
+}
+
+@media (max-width: 560px) {
+  .stage {
+    padding: 44px 16px 28px;
+  }
+
+  .hero {
+    padding-bottom: 20px;
+  }
+}

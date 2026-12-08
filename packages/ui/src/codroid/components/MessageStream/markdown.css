@@ -1,0 +1,275 @@
+/* Codex 正文排版：14px / 1.62，段间距 14，列表缩进 22。
+   tone=reasoning 用更浅的灰度；compact 用于气泡内的紧凑排版。 */
+
+.cx-md {
+  color: var(--cx-text);
+  font-size: var(--cx-text-base);
+  line-height: var(--cx-leading);
+  overflow-wrap: break-word;
+}
+
+.cx-md[data-tone="reasoning"] {
+  color: color-mix(in oklab, var(--cx-text-secondary) 78%, transparent);
+}
+
+.cx-md[data-tone="reasoning"] :where(p, li, h1, h2, h3, h4, strong, em, code) {
+  color: color-mix(in oklab, currentColor 88%, transparent);
+}
+
+/* 气泡内：字号、行高和文字色跟随容器，块级间距收紧。 */
+.cx-md[data-compact] {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.cx-md[data-compact] .cx-md__p {
+  margin-bottom: 8px;
+}
+
+.cx-md[data-compact] > :last-child {
+  margin-bottom: 0;
+}
+
+.cx-md[data-compact] :where(.cx-md__h1, .cx-md__h2, .cx-md__h3, .cx-md__h4) {
+  margin: 12px 0 6px;
+}
+
+.cx-md[data-compact] :where(.cx-md__ul, .cx-md__ol) {
+  margin-bottom: 6px;
+}
+
+.cx-md[data-compact] .cx-md__li {
+  margin: 1px 0;
+}
+
+.cx-md[data-compact] .cx-md__quote {
+  margin: 8px 0;
+}
+
+.cx-md[data-compact] .cx-md__hr {
+  margin: 12px 0;
+}
+
+.cx-md[data-compact] .cx-md__table-wrap {
+  margin: 8px 0;
+}
+
+.cx-md > :first-child {
+  margin-top: 0;
+}
+
+.cx-md > :last-child {
+  margin-bottom: 0;
+}
+
+.cx-md__p {
+  margin: 0 0 14px;
+}
+
+.cx-md__h1,
+.cx-md__h2,
+.cx-md__h3,
+.cx-md__h4 {
+  margin: 24px 0 10px;
+  color: var(--cx-text);
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  line-height: var(--cx-leading-tight);
+}
+
+.cx-md__h1 {
+  font-size: 23px;
+}
+
+.cx-md__h2 {
+  font-size: 20px;
+}
+
+.cx-md__h3 {
+  font-size: 17px;
+}
+
+.cx-md__h4 {
+  font-size: 15.5px;
+}
+
+.cx-md__strong {
+  font-weight: 620;
+  color: var(--cx-text);
+}
+
+.cx-md__a {
+  color: var(--cx-accent);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+
+.cx-md__a:hover {
+  text-decoration: underline;
+}
+
+.cx-md__external {
+  display: inline;
+  margin-left: 3px;
+  vertical-align: baseline;
+  opacity: 0.8;
+}
+
+.cx-md__code {
+  padding: 1.5px 5px;
+  border: 1px solid var(--cx-border-soft);
+  border-radius: var(--cx-radius-xs);
+  background: var(--cx-inline-code);
+  color: var(--cx-inline-code-text);
+  font-family: var(--cx-font-mono);
+  font-size: 0.86em;
+  white-space: break-spaces;
+}
+
+.cx-md__ul,
+.cx-md__ol {
+  margin: 0 0 14px;
+  padding-left: 23px;
+}
+
+.cx-md__ul {
+  list-style: disc;
+}
+
+.cx-md__ol {
+  list-style: decimal;
+}
+
+.cx-md__li {
+  margin: 4px 0;
+  padding-left: 2px;
+}
+
+.cx-md__li::marker {
+  color: var(--cx-muted);
+}
+
+.cx-md__li > .cx-md__ul,
+.cx-md__li > .cx-md__ol {
+  margin-top: 4px;
+  margin-bottom: 2px;
+}
+
+.cx-md__li > p {
+  margin-bottom: 6px;
+}
+
+.cx-md__li input[type="checkbox"] {
+  margin: 0 6px 0 -18px;
+  accent-color: var(--cx-accent);
+}
+
+.cx-md__quote {
+  margin: 16px 0;
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--cx-card-border-strong);
+  color: var(--cx-text-secondary);
+}
+
+.cx-md__quote > .cx-md__p {
+  margin-bottom: 8px;
+}
+
+.cx-md__hr {
+  margin: 22px 0;
+  border: 0;
+  border-top: 1px solid var(--cx-border);
+}
+
+.cx-md__table-wrap {
+  max-width: 100%;
+  margin: 16px 0;
+  overflow-x: auto;
+  border: 1px solid var(--cx-card-border);
+  border-radius: var(--cx-radius-md);
+  background: var(--cx-card);
+}
+
+.cx-md__table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.cx-md__table th,
+.cx-md__table td {
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--cx-border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+
+.cx-md__table th {
+  color: var(--cx-text-secondary);
+  font-weight: 560;
+  background: color-mix(in srgb, var(--cx-card-raised) 70%, transparent);
+}
+
+.cx-md__table tr:last-child td {
+  border-bottom: 0;
+}
+
+.cx-md__table code {
+  white-space: nowrap;
+}
+
+.cx-md__img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 10px 0;
+  border-radius: var(--cx-radius-md);
+}
+
+.cx-md .cx-code {
+  margin: 16px 0;
+}
+
+.cx-md > .cx-code:first-child {
+  margin-top: 0;
+}
+
+.cx-md > .cx-code:last-child {
+  margin-bottom: 0;
+}
+
+/* 流式光标：贴在最后一个文本块的行尾，而不是另起一行。 */
+.cx-md[data-streaming="true"] > :last-child:is(.cx-md__p, .cx-md__h1, .cx-md__h2, .cx-md__h3, .cx-md__h4, .cx-md__quote)::after,
+.cx-md[data-streaming="true"] > .cx-md__ul:last-child > .cx-md__li:last-child::after,
+.cx-md[data-streaming="true"] > .cx-md__ol:last-child > .cx-md__li:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 3px;
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--cx-text) 82%, transparent);
+  vertical-align: -0.16em;
+  animation: cx-caret 1.05s steps(2, start) infinite;
+}
+
+@keyframes cx-caret {
+  0%,
+  49% {
+    opacity: 1;
+  }
+
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-md[data-streaming="true"] > :last-child::after {
+    animation: none;
+  }
+}

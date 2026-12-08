@@ -1,0 +1,249 @@
+/* 归档聊天页：与设置页同一块深色表面，标题更大、控件更宽。 */
+
+.page {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-window);
+}
+
+.inner {
+  display: flex;
+  width: 100%;
+  min-height: 100%;
+  flex-direction: column;
+  gap: var(--sp-5);
+  padding: calc(var(--titlebar-height) - 14px) clamp(24px, 5vw, 200px) 40px;
+  -webkit-app-region: drag;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 34px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  -webkit-app-region: no-drag;
+}
+
+.controls .search {
+  height: 40px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0 12px 0 14px;
+}
+
+.select {
+  flex: none;
+}
+
+/* 两个下拉统一成 40px 胶囊，和搜索框同一高度。 */
+.select button {
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-pill);
+  background: var(--bg-grouped);
+  color: var(--text-secondary);
+}
+
+.select button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  -webkit-app-region: no-drag;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.groupHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-1);
+}
+
+.groupName {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.groupIcon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.groupCount {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.rows {
+  overflow: hidden;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--bg-grouped);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: 12px 14px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--separator-subtle);
+}
+
+.rowMain {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rowTitle {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowDate {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.action {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.action:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.danger {
+  background: color-mix(in oklab, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+.danger:hover {
+  background: color-mix(in oklab, var(--danger) 26%, transparent);
+  color: var(--danger);
+}
+
+.status {
+  margin: 0;
+  padding: var(--sp-4) var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-8) var(--sp-4);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.emptyTitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.emptyHint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
+/* 单列布局（≤750px）下搜索独占一行，两个筛选器等宽，避免动画中横向越界。 */
+@media (max-width: 750px) {
+  .controls {
+    flex-wrap: wrap;
+  }
+
+  .controls .search {
+    flex-basis: 100%;
+  }
+
+  .select {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .select button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 560px) {
+  .inner {
+    padding: 18px 14px 32px;
+  }
+}

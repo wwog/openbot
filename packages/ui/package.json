@@ -3,14 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "OpenBot shared UI components, developed and documented in Storybook",
+  "description": "OpenBot shared UI components, including the migrated Codroid design system",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./styles.css": "./src/codroid/styles/global.css"
   },
   "scripts": {
     "storybook": "storybook dev -p 6006",
     "build-storybook": "node scripts/prepare-storybook.mjs && storybook build",
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "highlight.js": "^11.12.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "peerDependencies": {
     "react": "^19.0.0",

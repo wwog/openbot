@@ -1,0 +1,131 @@
+.row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 64px;
+  margin: 0 6px;
+  padding-inline-start: calc(var(--depth) * 14px);
+  overflow: hidden;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  transition:
+    background 200ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+.row:hover {
+  background: var(--bg-hover);
+}
+
+.row:active {
+  transform: scale(0.985);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+/* 选中态从水波纹之后淡入，并带一次轻微的弹性放大。 */
+.row[data-selected="true"] {
+  background: var(--bg-active);
+  animation: rowSelect 300ms var(--ease-spring);
+}
+
+@keyframes rowSelect {
+  from {
+    transform: scale(0.985);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.chevron {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--text-tertiary);
+  border-radius: var(--r-xs);
+}
+
+.chevron:hover {
+  color: var(--text-secondary);
+}
+
+.chevronIcon {
+  display: flex;
+  transition: transform 160ms var(--ease-spring);
+}
+
+.chevronIcon[data-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  text-align: start;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.top,
+.bottom {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 15px;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flag {
+  display: flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.time {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview {
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: 13px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-selected="true"] .preview {
+  color: var(--text-secondary);
+}

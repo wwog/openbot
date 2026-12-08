@@ -1,0 +1,47 @@
+.dot {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--r-pill);
+  background: var(--presence-offline);
+}
+
+.dot[data-tone="online"] {
+  background: var(--presence-online);
+}
+
+.dot[data-tone="busy"] {
+  background: var(--presence-busy);
+}
+
+.dot[data-tone="error"] {
+  background: var(--danger);
+}
+
+.dot[data-tone="offline"] {
+  background: var(--presence-offline);
+  opacity: 0.7;
+}
+
+.dot[data-pulse="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  animation: dotPulse 2.4s ease-in-out infinite;
+}
+
+@keyframes dotPulse {
+  0%,
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(2.2);
+  }
+}

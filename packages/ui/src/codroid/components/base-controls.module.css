@@ -1,0 +1,32 @@
+/* base-controls 桥接件的尺寸与过渡：材质、按压与透镜交给 glissé 的 Button / Input。 */
+
+/* 搜索：收起是 28px 正圆（Button icon-only），展开后占满所在容器。 */
+.searchShell {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.searchShell[data-open="true"] {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.search {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+/* 展开态右端的清除键：压进输入框里，不额外占宽。 */
+.searchAction {
+  margin-right: -6px;
+}
+
+/* 图标键固定正圆：覆盖 base Button 形变动画写入的内联宽度。 */
+:global(.lg-icon-button) {
+  width: 28px !important;
+  min-width: 28px;
+  flex: none;
+}

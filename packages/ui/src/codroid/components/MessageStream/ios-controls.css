@@ -1,0 +1,19 @@
+/* glissé 控件的尺寸桥：保持 12.5px 标签与 28px 高度，融入 14px 正文流。 */
+
+.cx-ios-btn {
+  --lg-control-font: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.cx-ios-select {
+  --lg-control-font: var(--font-ui);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.cx-ios-select select {
+  font-size: 12.5px;
+}

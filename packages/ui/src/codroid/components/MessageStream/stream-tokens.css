@@ -1,0 +1,77 @@
+/* 消息流令牌桥：codex_ui 的 --cx-* 变量映射到 Codroid 的设计令牌。
+   迁移过来的消息流 CSS 保持与上游逐字一致（只改 import 路径），升级时
+   直接 diff 覆盖；主题差异全部收敛在这一张桥表里。
+   作用域挂在 .cx-stream 上，不影响其他组件。 */
+
+.cx-stream {
+  --cx-font-ui: var(--font-ui);
+  --cx-font-mono: var(--font-mono);
+
+  --cx-column-w: 768px;
+
+  --cx-text-xs: var(--fs-xs);
+  --cx-text-sm: var(--fs-sm);
+  --cx-text-base: var(--fs-base);
+  --cx-leading: 1.62;
+  --cx-leading-tight: 1.32;
+
+  --cx-radius-xs: 6px;
+  --cx-radius-sm: var(--r-sm);
+  --cx-radius-md: var(--r-md);
+  --cx-radius-lg: var(--r-lg);
+  --cx-radius-pill: var(--r-pill);
+
+  --cx-ease: var(--ease-out);
+  --cx-fast: 140ms;
+
+  --cx-main: var(--bg-main);
+  --cx-card: var(--bg-grouped);
+  --cx-card-raised: var(--bg-elevated);
+  --cx-card-border: var(--border);
+  --cx-card-border-strong: var(--border-strong);
+  --cx-code-bg: var(--bg-inset);
+
+  --cx-text: var(--text-primary);
+  --cx-text-secondary: var(--text-secondary);
+  --cx-muted: var(--text-secondary);
+  --cx-faint: var(--text-tertiary);
+
+  --cx-border: var(--border);
+  --cx-border-soft: var(--border-subtle);
+  --cx-hover: var(--bg-hover);
+
+  --cx-user-bubble: var(--bubble-assistant);
+  --cx-user-text: var(--text-primary);
+  --cx-inline-code: var(--bg-inset);
+  --cx-inline-code-text: var(--text-primary);
+
+  --cx-accent: var(--info);
+  --cx-accent-hover: color-mix(in oklab, var(--info) 80%, #fff);
+  --cx-green: var(--success);
+  --cx-green-text: var(--success);
+  --cx-green-soft: color-mix(in oklab, var(--success) 14%, transparent);
+  --cx-red: var(--danger);
+  --cx-red-text: var(--danger);
+  --cx-red-soft: color-mix(in oklab, var(--danger) 14%, transparent);
+  --cx-yellow: var(--warning);
+
+  --cx-scroll-thumb: var(--scroll-thumb);
+  --cx-scroll-thumb-hover: var(--scroll-thumb-hover);
+  --cx-shadow-card: none;
+
+  --cx-diff-add-bg: color-mix(in oklab, var(--success) 16%, transparent);
+  --cx-diff-add-text: var(--success);
+  --cx-diff-del-bg: color-mix(in oklab, var(--danger) 16%, transparent);
+  --cx-diff-del-text: var(--danger);
+}
+
+/* .cx-stream 自身也可以作为作用域（不包一层 .cx-stream 时直接挂在组件根上），
+   因此上面所有变量同时声明在 .cx-stream 上；这里只补字体与交互项。 */
+.cx-stream {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cx-stream button {
+  font-family: inherit;
+}

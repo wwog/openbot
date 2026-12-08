@@ -1253,3 +1253,42 @@ async fn profile_bot_memory_is_readable_and_written_by_remember_tool() {
     let facts = facts.as_array().expect("array");
     assert!(facts.iter().any(|fact| fact["text"] == "prefers dark mode"));
 }
+
+/// 渲染进程来自 file:// 或 Vite localhost，跨源预检必须放行，否则 UI 无法
+/// 读取数据；非本机来源不得拿到允许头。
+#[tokio::test]
+async fn cors_preflight_allows_local_renderers_only() {
+    let app = app(vec![], ApprovalPolicy::Never).await;
+
+    let request = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/sessions")
+        .header("origin", "http://127.0.0.1:3000")
+        .header("access-control-request-method", "POST")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|value| value.to_str().ok()),
+        Some("http://127.0.0.1:3000")
+    );
+
+    let request = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/sessions")
+        .header("origin", "https://example.com")
+        .body(Body::empty())
+        .expect("request");
+    let response = app.router.clone().oneshot(request).await.expect("response");
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none(),
+        "foreign origins must not be allowed"
+    );
+}

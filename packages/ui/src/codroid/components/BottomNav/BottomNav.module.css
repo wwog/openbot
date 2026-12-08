@@ -1,0 +1,45 @@
+/* 底部导航：footer 绝对定位、左右为 0，.nav 的宽度就是侧栏宽度。 */
+
+.nav {
+  /* 块级元素填满 footer；不要 100%（百分比会退回视口作基准）。
+     flex 居中：bar 的宽度由组件按 75% 写成像素，这里负责水平居中。 */
+  display: flex;
+  width: auto;
+  justify-content: center;
+  padding: 0 20px calc(16px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+/* glissé TabBar：宽度（75%）与槽宽由 BottomNav.tsx 测量后写成像素内联，
+   所以这里不再声明 width；margin 交给 flex 居中，避免自动外边距在
+   inline-flex 上失效。 */
+.nav > .bar {
+  --lg-tab-height: 40px;
+  --lg-lens-grow-x: 20px;
+  --lg-lens-grow-y: 14px;
+  flex: none;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+/* data-icons 档（图标 + 标签）会把高度写回 52；这里再覆盖一次，
+   让三个纯图标标签保持 40px 的单行高度。 */
+.nav > .bar[data-icons] {
+  --lg-tab-height: 40px;
+}
+
+/* 标签只放图标：文字对视觉隐藏，但仍留在无障碍树里（aria-label 也保留）。 */
+.nav > .bar :global(.lg-tab-label) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.nav > .bar :global(.lg-tab-icon > svg) {
+  width: 20px;
+  height: 20px;
+}

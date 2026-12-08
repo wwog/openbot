@@ -1,0 +1,56 @@
+/* 输入框：材质由 glissé Input / Glass 提供，这里只管标签、提示与多行文本域。 */
+
+.field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field[data-disabled="true"] {
+  opacity: 0.55;
+}
+
+.label {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.input {
+  /* glissé Input 默认 max-width: 360px；表单里要占满整列。 */
+  width: 100%;
+  max-width: none;
+}
+
+/* 多行：Glass 提供底色与描边，textarea 自己负责长高与换行。 */
+.multiline {
+  border-radius: var(--r-md);
+}
+
+.textarea {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  max-height: 240px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: 1.55;
+  resize: none;
+}
+
+.textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.hint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}

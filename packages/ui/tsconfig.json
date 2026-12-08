@@ -10,7 +10,9 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "noUncheckedIndexedAccess": true,
+    // Codroid 设计系统按自身 tsconfig 编译；关闭该额外索引检查后再逐步收紧，
+    // 避免迁移当天用局部断言掩盖真实问题。
+    "noUncheckedIndexedAccess": false,
     "types": ["vite/client"]
   },
   "include": ["src", ".storybook", "vite.config.ts"]

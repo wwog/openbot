@@ -1,0 +1,81 @@
+.list {
+  --unread-dot: #3f7ef7;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 0 14px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 展开的子项只做淡入：位置保持稳定，未读圆点才能准确飞到会话行。 */
+.children {
+  display: flex;
+  flex-direction: column;
+  animation: childrenIn 160ms ease;
+}
+
+@keyframes childrenIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.emptyHint {
+  margin: 2px 16px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+/* 未读圆点的飞行层：固定在视口上，避免被侧栏滚动裁切。
+   展开时从项目行克隆到每个未读会话；收起时从各会话汇聚回项目行。 */
+.flightLayer {
+  --unread-dot: #3f7ef7;
+  position: fixed;
+  z-index: 300;
+  inset: 0;
+  pointer-events: none;
+}
+
+.flightDot {
+  position: fixed;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--unread-dot, #3f7ef7);
+  box-shadow: 0 0 0 2px
+    color-mix(in oklab, var(--unread-dot, #3f7ef7) 14%, transparent);
+  transform: translate(-50%, -50%);
+  animation: unreadDotFly 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes unreadDotFly {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy)))
+      scale(0.9);
+    opacity: 0.95;
+  }
+}

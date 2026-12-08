@@ -1,0 +1,75 @@
+.pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--fill-quaternary);
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: var(--pill-dot, var(--text-tertiary));
+}
+
+.label {
+  display: inline-block;
+}
+
+.neutral .dot {
+  background: var(--pill-dot, var(--text-tertiary));
+}
+
+.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.accent .dot {
+  background: var(--pill-dot, var(--accent));
+}
+
+.success {
+  background: rgba(52, 199, 89, 0.14);
+  color: var(--success);
+}
+
+.success .dot {
+  background: var(--pill-dot, var(--success));
+}
+
+.warning {
+  background: rgba(255, 159, 10, 0.14);
+  color: var(--warning);
+}
+
+.warning .dot {
+  background: var(--pill-dot, var(--warning));
+}
+
+.danger {
+  background: rgba(255, 59, 48, 0.14);
+  color: var(--danger);
+}
+
+.danger .dot {
+  background: var(--pill-dot, var(--danger));
+}
+
+.muted {
+  color: var(--text-tertiary);
+}
+
+.muted .dot {
+  background: var(--pill-dot, var(--text-tertiary));
+  opacity: 0.6;
+}

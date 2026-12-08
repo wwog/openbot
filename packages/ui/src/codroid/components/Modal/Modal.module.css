@@ -1,0 +1,15 @@
+/* 模态内部的排版：玻璃卡、头部、滚动与 footer 全归 glissé 的 Modal。
+   这里只保留描述文本与内容列的间距。 */
+
+.inner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.description {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}

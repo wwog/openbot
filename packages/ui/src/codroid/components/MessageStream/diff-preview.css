@@ -1,0 +1,112 @@
+/* diff 预览：三列网格 + 行背景，超长行整体横向滚动。 */
+
+.cx-diff {
+  overflow: hidden;
+  border: 1px solid var(--cx-card-border);
+  border-radius: var(--cx-radius-md);
+  background: var(--cx-code-bg);
+}
+
+.cx-diff__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--cx-border-soft);
+  background: color-mix(in srgb, var(--cx-card) 55%, transparent);
+  font-size: 12px;
+}
+
+.cx-diff__path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cx-text-secondary);
+  font-family: var(--cx-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-diff__stats {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  margin-left: auto;
+  font-family: var(--cx-font-mono);
+  font-size: 11.5px;
+}
+
+.cx-diff__add {
+  color: var(--cx-green-text);
+}
+
+.cx-diff__del {
+  color: var(--cx-red-text);
+}
+
+.cx-diff__copy {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  border-radius: var(--cx-radius-xs);
+  color: var(--cx-muted);
+}
+
+.cx-diff__copy:hover {
+  background: var(--cx-hover);
+  color: var(--cx-text);
+}
+
+.cx-diff__body {
+  max-height: 360px;
+  overflow: auto;
+  font-family: var(--cx-font-mono);
+  font-size: 12.5px;
+  line-height: 1.62;
+}
+
+.cx-diff__row {
+  display: grid;
+  grid-template-columns: 42px 42px 18px minmax(max-content, 1fr);
+  width: max-content;
+  min-width: 100%;
+}
+
+.cx-diff__row[data-type="add"] {
+  background: var(--cx-diff-add-bg);
+  color: var(--cx-diff-add-text);
+}
+
+.cx-diff__row[data-type="del"] {
+  background: var(--cx-diff-del-bg);
+  color: var(--cx-diff-del-text);
+}
+
+.cx-diff__row[data-type="context"] {
+  color: var(--cx-text-secondary);
+}
+
+.cx-diff__no {
+  padding: 1px 7px;
+  color: var(--cx-faint);
+  font-size: 11.5px;
+  text-align: right;
+  user-select: none;
+}
+
+.cx-diff__row[data-type="add"] .cx-diff__no,
+.cx-diff__row[data-type="del"] .cx-diff__no {
+  color: color-mix(in srgb, currentColor 70%, transparent);
+}
+
+.cx-diff__sign {
+  padding: 1px 0;
+  text-align: center;
+  user-select: none;
+}
+
+.cx-diff__text {
+  padding: 1px 14px 1px 0;
+  white-space: pre;
+}

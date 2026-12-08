@@ -1,0 +1,11 @@
+.rangeSlot {
+  display: inline-flex;
+  width: clamp(110px, 26vw, 180px);
+  align-items: center;
+}
+
+.preview {
+  color: var(--text-secondary);
+  line-height: 1.3;
+  white-space: nowrap;
+}

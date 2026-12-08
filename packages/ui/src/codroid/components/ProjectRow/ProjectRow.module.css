@@ -1,0 +1,187 @@
+.row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 34px;
+  margin: 0 6px;
+  padding-inline-start: calc(var(--depth) * 14px);
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition:
+    background 200ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+.row:hover {
+  background: var(--bg-hover);
+}
+
+.row:active {
+  transform: scale(0.985);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+.chevronSpacer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+}
+
+/* 箭头是行内装饰：整行点击即展开，不单独占一个可交互区域。 */
+.chevronIcon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--text-tertiary);
+  transition: transform 160ms var(--ease-spring);
+}
+
+.chevronIcon[data-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 2px;
+  text-align: start;
+}
+
+.icon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.unreadSlot {
+  display: flex;
+  width: 8px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-inline: -3px;
+}
+
+.unreadDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--unread-dot, #3f7ef7);
+  box-shadow: 0 0 0 2px
+    color-mix(in oklab, var(--unread-dot, #3f7ef7) 14%, transparent);
+}
+
+.unreadDot[data-hidden="true"] {
+  opacity: 0;
+}
+
+.unreadDot[data-muted="true"] {
+  background: var(--text-tertiary);
+  box-shadow: none;
+}
+
+.name {
+  overflow: hidden;
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: 13px;
+  letter-spacing: 0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-muted="true"] .name {
+  color: var(--text-tertiary);
+}
+
+.flag {
+  display: flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* 齿轮只在悬停 / 键盘聚焦时出现，平时不占视觉重量。 */
+.settings {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  border-radius: var(--r-xs);
+  color: var(--text-tertiary);
+  opacity: 0;
+  transform: rotate(-24deg) scale(0.88);
+  transition:
+    opacity 120ms ease,
+    transform 220ms var(--ease-spring),
+    color 120ms ease;
+}
+
+.row:hover .settings,
+.row:focus-within .settings,
+.settings:focus-visible {
+  opacity: 1;
+  transform: rotate(0) scale(1);
+}
+
+.row:hover .settings:hover,
+.settings:hover {
+  color: var(--text-secondary);
+  transform: rotate(28deg) scale(1.05);
+}
+
+.row:hover .settings:active,
+.settings:active {
+  transform: rotate(28deg) scale(0.92);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+/* + 只在悬停 / 键盘聚焦时出现，平时不占视觉重量。 */
+.add {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  margin-inline-end: 4px;
+  border-radius: var(--r-xs);
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.row:hover .add,
+.row:focus-within .add,
+.add:focus-visible {
+  opacity: 1;
+}
+
+.add:hover {
+  color: var(--text-secondary);
+}
+
+@media (hover: none) {
+  .add {
+    opacity: 0.7;
+  }
+
+  .settings {
+    opacity: 0.7;
+    transform: none;
+  }
+}

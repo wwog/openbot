@@ -1,0 +1,92 @@
+/* 消息流的节奏：居中阅读栏、条目间距 22、回合内块间距 9。
+   滚动渐变与边缘留白由 glissé 的 ScrollArea（.lg-scroll）负责，这里只管排版。 */
+
+.cx-stream,
+.cx-transcript {
+  color: var(--cx-text);
+  font-family: var(--cx-font-ui);
+  font-size: var(--cx-text-base);
+  line-height: var(--cx-leading);
+}
+
+.cx-transcript-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ScrollArea 自身就是 .lg-scroll：它已经是 flex 列 + min-height:0。
+   这里只补底部占位（滚动区最后一行不被输入区挡住）。 */
+.cx-transcript {
+  flex: 1;
+  min-height: 0;
+}
+
+.cx-transcript__inner {
+  display: flex;
+  width: 100%;
+  max-width: calc(var(--cx-column-w) + 48px);
+  margin: 0 auto;
+  padding: 24px 24px 8px;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.cx-turn {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.cx-date + .cx-user {
+  margin-top: 0;
+}
+
+.cx-transcript__jump {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  z-index: 13;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.28));
+}
+
+/* 独立命令块：一行命令头 + 输出卡 */
+.cx-cmdblock {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cx-cmdblock__head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  color: var(--cx-text-secondary);
+}
+
+.cx-cmdblock__head code {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--cx-muted);
+  font-family: var(--cx-font-mono);
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .cx-transcript__inner {
+    padding: 16px 16px 8px;
+    gap: 18px;
+  }
+}

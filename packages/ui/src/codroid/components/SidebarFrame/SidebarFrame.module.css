@@ -1,0 +1,147 @@
+.frame {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* 交通灯行：标题居中；右侧是「搜索圆钮 + 操作按钮」这一组。
+   搜索展开后吃掉整行，标题与操作按钮一起淡出。
+   容器查询挂在 header 自己身上：.frame 不能做容器——一旦成为容器，
+   其中 position:absolute 的 footer / fade 会改以它为包含块导致错位。 */
+.header {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex: none;
+  min-height: var(--titlebar-height);
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 10px;
+  -webkit-app-region: drag;
+  transition: gap 180ms var(--ease-out) 120ms;
+  /* 头部自身不允许被内容撑开：侧栏宽度由 AppShell 决定，超出就截断。 */
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.header[data-platform="mac"] {
+  padding-left: 78px;
+}
+
+.title {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: calc(100% - 160px);
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  transition: opacity 160ms ease;
+}
+
+/* 搜索展开时标题让位：空间全给输入框。 */
+.header[data-search-expanded="true"] .title {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+/* 收起的搜索圆钮与右侧「+」并排；展开后吃掉整行。 */
+.search {
+  display: flex;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.header[data-search-expanded="true"] {
+  gap: 0;
+  transition: gap 180ms var(--ease-out) 40ms;
+}
+
+.header[data-search-expanded="true"] .search {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.actions {
+  display: flex;
+  /* glissé 的 Button 会在挂载时用内联 width 做形变动画，flex:none 会让它的
+     动画宽度撑开侧栏；这里用 0 基准 + shrink，只按内容实际尺寸占位。 */
+  flex: 0 1 auto;
+  flex: none;
+  width: max-content;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+  transition:
+    opacity 160ms ease 140ms,
+    transform 200ms var(--ease-out) 100ms;
+}
+
+/* 单个圆形图标键固定 28px，避免 base Button 的宽度形变影响头部布局。 */
+.actions > * {
+  flex: none;
+  width: 28px;
+}
+
+/* 展开时操作按钮先淡出并向右退场，把整行让给搜索框。 */
+.header[data-search-expanded="true"] .actions {
+  opacity: 0;
+  transform: translateX(14px);
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    transform 160ms var(--ease-out);
+}
+
+.list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 给悬浮导航胶囊留出滚动余量，最后一行不会被挡住。 */
+  padding-bottom: 76px;
+}
+
+/* 列表与悬浮 tab 栏之间的渐隐：滚到底部时内容柔和地退到背景里。 */
+.fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  height: 92px;
+  background: linear-gradient(to bottom, transparent 0%, var(--nav-fade) 65%);
+  pointer-events: none;
+}
+
+/* 导航悬浮在列表之上，列表内容从玻璃胶囊背后滚过。 */
+.footer {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+/* 底部导航自己按侧栏宽度排版（内部有 20px 内边距），
+   所以这里让它撑满 footer，而不是被 flex 居中收缩成内容宽度。 */
+.footer > * {
+  width: 100%;
+}

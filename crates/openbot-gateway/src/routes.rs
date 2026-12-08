@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{self, HeaderValue};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -107,7 +109,59 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/bots/{conversation}/events", get(bot_events))
         .route("/admin/drain", post(admin_drain))
         .route("/admin/status", get(admin_status))
+        .layer(middleware::from_fn(cors))
         .with_state(state)
+}
+
+/// 本地渲染层跨源访问：Electron 的 file:// 发送 `Origin: null`，Vite 开发页
+/// 来自 localhost。只放行本机来源，避免任意网页调用本地网关。
+async fn cors(request: Request<axum::body::Body>, next: Next) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .filter(|value| is_local_origin(value))
+        .cloned();
+    // 预检必须在路由前短路：OPTIONS 没有对应 handler，继续走会得到 405。
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_cors_headers(&mut response, origin);
+        return response;
+    }
+    let mut response = next.run(request).await;
+    apply_cors_headers(&mut response, origin);
+    response
+}
+
+fn is_local_origin(value: &HeaderValue) -> bool {
+    let Ok(origin) = value.to_str() else {
+        return false;
+    };
+    // `null` 是 file:// 与沙箱页面的来源；其余只接受本机回环地址。
+    origin == "null"
+        || origin == "http://127.0.0.1"
+        || origin == "http://localhost"
+        || origin.starts_with("http://127.0.0.1:")
+        || origin.starts_with("http://localhost:")
+}
+
+fn apply_cors_headers(response: &mut Response, origin: Option<HeaderValue>) {
+    let headers = response.headers_mut();
+    if let Some(origin) = origin {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type, last-event-id"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
 }
 
 /// 会话创建参数；只允许选择已注册的 Agent 版本。

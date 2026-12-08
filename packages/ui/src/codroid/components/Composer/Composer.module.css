@@ -1,0 +1,205 @@
+/* Codex 形态的输入区。
+   Glass 材质外壳由 glissé 的 Glass 组件提供；这里只排输入与底部工具栏，
+   不再写 border / box-shadow / backdrop-filter 去仿玻璃。 */
+
+.wrap {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 20px 14px;
+  /* 输入区浮在消息流之上：外层保持透明，让滚动中的内容从它背后经过，
+     由消息流的 ScrollArea 负责在接触前把它淡出。 */
+  background: transparent;
+}
+
+/* 尺寸与内部间距归这里；材质、描边、圆角与折射归 .lg-glass。 */
+.field {
+  display: flex;
+  width: 100%;
+  max-width: 768px;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 auto;
+  padding: 9px 9px 7px;
+  /* Glass 默认按自身圆角画折射，这里给它一枚与 Codex 输入区一致的大圆角。 */
+  border-radius: 16px;
+}
+
+.wrap[data-disabled="true"] .field {
+  opacity: 0.6;
+}
+
+.textarea {
+  display: block;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 160px;
+  padding: 5px 7px 2px;
+  overflow-y: auto;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  resize: none;
+}
+
+.textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 0.75;
+}
+
+.field .textarea:focus-visible {
+  outline: none;
+}
+
+.footer {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 1px;
+}
+
+.tools {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 3px;
+}
+
+.plus {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.plus:hover:not(:disabled) {
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+}
+
+.plus:disabled {
+  opacity: 0.4;
+}
+
+.modeSlot {
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.modeSlot[data-disabled="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.planToggle {
+  display: inline-flex;
+  height: 28px;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.planToggle:hover:not(:disabled) {
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+}
+
+.planToggle[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.planToggle:disabled {
+  opacity: 0.45;
+}
+
+.send,
+.stop {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.send {
+  background: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.send:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text-primary) 88%, var(--bg-main));
+}
+
+.send:disabled {
+  background: var(--fill-tertiary);
+  color: var(--text-tertiary);
+}
+
+.stop {
+  background: var(--fill-tertiary);
+  color: var(--text-secondary);
+}
+
+.stop:hover {
+  color: var(--text-primary);
+}
+
+.hintRow {
+  width: 100%;
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 1px 6px 0;
+}
+
+.hint {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}
+
+@media (max-width: 560px) {
+  .wrap {
+    padding: 6px 10px 10px;
+  }
+
+  .hintRow {
+    display: none;
+  }
+
+  .planToggle span {
+    display: none;
+  }
+}

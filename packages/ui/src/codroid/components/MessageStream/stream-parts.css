@@ -1,0 +1,182 @@
+/* 消息流公共件：思考块、折叠容器、shimmer、重试徽标、用户消息错误行。
+   这些样式只被 MessageStream 内部组件使用，不对外暴露。 */
+
+/* ---- 思考块 ---- */
+
+.cx-reasoning {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.cx-reasoning__head {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  color: var(--cx-faint);
+  font-size: var(--cx-text-sm);
+  line-height: 22px;
+  transition: color var(--cx-fast) var(--cx-ease);
+}
+
+.cx-reasoning__head:hover {
+  color: var(--cx-text-secondary);
+}
+
+.cx-reasoning__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-reasoning__chevron {
+  flex: none;
+  opacity: 0;
+  transition:
+    opacity var(--cx-fast) var(--cx-ease),
+    transform 160ms var(--cx-ease);
+}
+
+.cx-reasoning__head:hover .cx-reasoning__chevron,
+.cx-reasoning__chevron[data-open="true"] {
+  opacity: 1;
+}
+
+.cx-reasoning__chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+.cx-reasoning__body {
+  max-height: 160px;
+  overflow-y: auto;
+  padding-block: 2px 4px;
+  color: color-mix(in oklab, var(--cx-text-secondary) 78%, transparent);
+  font-size: var(--cx-text-sm);
+  line-height: 1.6;
+}
+
+.cx-reasoning[data-streaming="true"] .cx-reasoning__body {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+}
+
+/* ---- 折叠容器 ---- */
+
+.cx-collapse {
+  display: grid;
+  width: 100%;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms var(--cx-ease);
+}
+
+.cx-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.cx-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---- shimmer：流式标签的低对比度扫光 ---- */
+
+.cx-shimmer {
+  background: linear-gradient(
+    100deg,
+    var(--cx-faint) 30%,
+    var(--cx-text-secondary) 50%,
+    var(--cx-faint) 70%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: cx-shimmer 1.8s linear infinite;
+}
+
+@keyframes cx-shimmer {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -130% 0;
+  }
+}
+
+/* ---- 失败徽标与重试入口 ---- */
+
+.cx-error-badge {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--cx-red);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cx-turn__error {
+  display: flex;
+  margin-top: 2px;
+}
+
+.cx-turn__error-button {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--cx-red-text);
+  font-size: var(--cx-text-sm);
+  line-height: 17px;
+  text-align: start;
+}
+
+.cx-user__error {
+  display: inline-flex;
+  max-width: min(82%, 700px);
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  color: var(--cx-red-text);
+  font-size: var(--cx-text-xs);
+  line-height: 16px;
+  text-align: start;
+}
+
+.cx-spin {
+  animation: cx-spin 1s linear infinite;
+}
+
+@keyframes cx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-shimmer,
+  .cx-spin {
+    animation: none;
+  }
+}
+
+/* ---- 流尾思考行（SessionThread 注入） ---- */
+
+.cx-thinking-line {
+  display: flex;
+  align-items: center;
+  color: var(--cx-faint);
+  font-size: var(--cx-text-sm);
+  line-height: 22px;
+}

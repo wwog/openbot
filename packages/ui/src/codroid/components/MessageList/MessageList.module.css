@@ -1,0 +1,76 @@
+/* ScrollArea 自带 .lg-scroll（flex 列 + min-height:0）与滚动容器；
+   这里只补高度与背景。 */
+.list {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--bg-main);
+}
+
+.inner {
+  display: flex;
+  width: 100%;
+  max-width: 760px;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 auto;
+  padding: 22px 20px 24px;
+  /* 流式追加时避免浏览器自己调整锚点，滚动位置由容器统一控制。 */
+  overflow-anchor: none;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tools {
+  display: flex;
+  max-width: 72%;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cards {
+  display: flex;
+  width: min(100%, 520px);
+  flex-direction: column;
+}
+
+.day {
+  align-self: center;
+  padding: 2px 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-secondary, rgba(127, 127, 127, 0.9));
+}
+
+.tools[data-role="user"] {
+  max-width: 72%;
+  margin-inline-start: auto;
+}
+
+.empty {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  background: var(--bg-main);
+}
+
+@media (max-width: 560px) {
+  .inner {
+    gap: 12px;
+    padding: 16px 12px 20px;
+  }
+
+  .tools,
+  .tools[data-role="user"] {
+    max-width: 88%;
+  }
+
+  .cards {
+    width: 100%;
+  }
+}

@@ -1,0 +1,42 @@
+/* 高度撑满列表内容区：内部列表（如 HierarchyList）仍按 100% 高度自行滚动。
+   百分比高度对齐的是父级内容盒，父级的底部留白不会因此多出一段滚动。 */
+.root {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  /* 淡出途中切回原标签时，让旧内容平滑淡回而不是跳回不透明。 */
+  transition: opacity 110ms ease;
+}
+
+/* 淡出：旧内容原地退到透明，结束后才换成新内容。 */
+.root[data-phase="out"] {
+  opacity: 0;
+  transition: opacity 110ms ease-in;
+  pointer-events: none;
+}
+
+/* 淡入：新内容从透明回到不透明。 */
+.root[data-phase="in"] {
+  animation: fadeIn 180ms var(--ease-out) both;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 减少动态偏好：不做淡入淡出，直接切换。 */
+@media (prefers-reduced-motion: reduce) {
+  .root[data-phase="out"] {
+    opacity: 1;
+    transition: none;
+  }
+
+  .root[data-phase="in"] {
+    animation: none;
+  }
+}

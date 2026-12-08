@@ -521,6 +521,11 @@ M10 后续项（仍属 v1，不阻塞当前实现）：
 由 `apps/desktop` Electron 外壳加载，渲染层用 Vite 8 构建。分层门禁见
 `scripts/check-architecture.mjs`，浏览器证据见 `docs/verification/2026-12-08.md`。
 
+UI 已迁移 Codroid 设计系统（`packages/ui/src/codroid`，以 `Codroid` 命名空间导出）：
+左侧会话/项目列表、中间会话、右侧可开合的会话面板；面板默认隐藏，从项目页打开
+会话时以路由栈叠加在项目页之上。网关对 `Origin: null`（file://）与 localhost
+提供 CORS，供 Electron 渲染层和 Vite 开发页直接访问。
+
 ## 5. 开放问题
 
 这些不阻塞 M2，但需要在对应阶段拍板：

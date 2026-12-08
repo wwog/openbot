@@ -1,0 +1,605 @@
+/* 默认 / 快速模型行：与 SettingsRow 同一套高度和字号。 */
+.defaultsRow {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+}
+
+.defaultsLabel {
+  min-width: 0;
+  flex: 1;
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  line-height: 1.4;
+}
+
+.body {
+  display: flex;
+  flex: none;
+  /* 85% 视口高度，封顶 480、保底 320；内容区随文档增长时百分比高度不可靠。 */
+  height: 85vh;
+  max-height: 480px;
+  min-height: 320px;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--bg-canvas);
+}
+
+/* --- 左侧供应商列表 --- */
+
+.side {
+  display: flex;
+  flex: none;
+  width: 236px;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 12px 8px;
+  border-right: 1px solid var(--separator-subtle);
+  background: transparent;
+}
+
+.sideLabel {
+  margin: 4px 10px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sideEmpty {
+  margin: 0;
+  padding: 4px 10px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+.sideRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  text-align: start;
+}
+
+.sideRow:hover {
+  background: var(--bg-hover);
+}
+
+.sideRow[data-active="true"] {
+  background: var(--fill-quaternary);
+}
+
+.sideDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.sideDot[data-on="true"] {
+  background: var(--success, #34c759);
+}
+
+.sideName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- 右侧详情 --- */
+
+.detail {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 20px 24px 24px;
+}
+
+.detailHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 16px;
+  color: var(--text-primary);
+}
+
+.detailTitle {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fieldLabel {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+
+/* 输入材质由 glissé Input 提供；它默认封顶 360px（为工具栏窄用设计的），
+   表单列需要占满，所以在这里解除上限。 */
+.input {
+  width: 100%;
+  max-width: none;
+}
+
+.keyField {
+  position: relative;
+}
+
+.keyInput {
+  padding-right: 36px;
+}
+
+/* 密码眼键压在输入右端；给 Input 内部留出同样的空间。 */
+.keyField .keyInput input {
+  padding-right: 26px;
+}
+
+.keyEye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  transform: translateY(-50%);
+}
+
+.keyEye:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.modelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.modelActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.refreshButton,
+.testButton {
+  display: inline-flex;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: var(--text-tertiary);
+}
+
+.refreshButton:hover:not(:disabled),
+.testButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.refreshButton:disabled,
+.testButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.testButton[data-ok="true"] {
+  color: var(--success);
+}
+
+.spinning {
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.models {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-sm);
+}
+
+.modelRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.modelRow:hover {
+  background: var(--bg-hover);
+}
+
+.modelRow[data-static="true"] {
+  cursor: default;
+}
+
+.modelRow[data-static="true"]:hover {
+  background: transparent;
+}
+
+.modelRow[data-over="true"] {
+  background: var(--fill-quaternary);
+  box-shadow: inset 0 1px 0 var(--accent);
+}
+
+.modelRow + .modelRow {
+  border-top: 1px solid var(--separator-subtle);
+}
+
+.grip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+  cursor: grab;
+}
+
+.grip:active {
+  cursor: grabbing;
+}
+
+.modelInfo {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.modelMetaLine {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.modelId {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelMeta {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--fill-quaternary);
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+}
+
+.badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--fill-quaternary);
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+}
+
+.modelEdit {
+  flex: none;
+  padding: 0 4px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-2xs);
+}
+
+.modelEdit:hover {
+  color: var(--text-primary);
+}
+
+.iconButton {
+  display: inline-flex;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  color: var(--text-tertiary);
+}
+
+.deleteButton {
+  display: inline-flex;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  color: var(--danger);
+}
+
+.deleteButton:hover {
+  background: #000;
+  color: #fff;
+}
+
+.iconButton:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.hintBox {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--separator);
+  border-radius: var(--r-sm);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+
+.placeholder {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-tertiary);
+}
+
+.placeholderTitle {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+}
+
+.placeholderHint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
+.placeholderActions {
+  display: flex;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+/* --- 开关 --- */
+
+/* --- 预设层 --- */
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.presetGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.presetCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+  text-align: start;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.presetCard:hover {
+  border-color: var(--separator-opaque);
+  background: var(--bg-hover);
+}
+
+.presetIcon {
+  display: inline-flex;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  background: var(--fill-quaternary);
+  color: var(--text-secondary);
+}
+
+.presetText {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.presetName {
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+
+.presetHint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+}
+
+.presetArrow {
+  flex: none;
+  color: var(--text-tertiary);
+  transform: rotate(90deg);
+}
+
+/* --- 窄屏（移动端） ---
+   外壳在 ≤750px 走单列布局，这里不能再并排「列表 + 表单」：右侧会被压到
+   几十像素，字段名和按钮纵向折行。改为供应商横向 chips + 全宽表单。 */
+
+@media (max-width: 750px) {
+  .body {
+    /* 取消桌面端的定高面板，交给设置页整页滚动。 */
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .side {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--separator-subtle);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sideLabel {
+    flex: none;
+    margin: 0 2px 0 6px;
+    white-space: nowrap;
+  }
+
+  .sideEmpty {
+    flex: none;
+    padding: 0 6px;
+    white-space: nowrap;
+  }
+
+  .sideRow {
+    width: auto;
+    flex: none;
+    padding: 7px 12px;
+    white-space: nowrap;
+  }
+
+  .sideName {
+    max-width: 40vw;
+  }
+
+  .detail {
+    padding: 16px 14px 20px;
+    overflow-y: visible;
+  }
+
+  .detailTitle {
+    font-size: 18px;
+  }
+
+  .fieldLabel {
+    white-space: nowrap;
+  }
+
+  .modelHead {
+    flex-wrap: wrap;
+  }
+
+  .modelActions {
+    margin-left: auto;
+  }
+
+  .modelActions button {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 560px) {
+  .presetGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .modelRow {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .defaultsRow {
+    gap: 8px;
+    padding: 7px 12px;
+  }
+}
+
+/* 触屏没有 HTML5 拖放：拖拽手柄点了没反应，直接撤掉，把宽度留给模型 id。 */
+@media (hover: none) {
+  .grip {
+    display: none;
+  }
+}

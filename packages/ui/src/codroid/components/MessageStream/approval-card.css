@@ -1,0 +1,120 @@
+/* 审批卡：琥珀色描边只在待决状态出现；解决后退回普通卡片。 */
+
+.cx-approval {
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--cx-yellow) 38%, var(--cx-card-border));
+  border-radius: var(--cx-radius-md);
+  background: var(--cx-card);
+  box-shadow: var(--cx-shadow-card);
+}
+
+.cx-approval[data-resolved="true"] {
+  border-color: var(--cx-card-border);
+}
+
+.cx-approval__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 15px 10px;
+}
+
+.cx-approval__tile {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cx-yellow) 14%, var(--cx-card-raised));
+  color: var(--cx-yellow);
+}
+
+.cx-approval__meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.cx-approval__title {
+  color: var(--cx-text);
+  font-size: 15px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+}
+
+.cx-approval__detail {
+  margin: 3px 0 0;
+  color: var(--cx-text-secondary);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.cx-approval__command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 15px 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--cx-border-soft);
+  border-radius: var(--cx-radius-sm);
+  background: var(--cx-code-bg);
+  color: var(--cx-muted);
+  font-size: 12.5px;
+}
+
+.cx-approval__command code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cx-text-secondary);
+  font-family: var(--cx-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-approval__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  padding: 4px 15px 14px;
+}
+
+/* 风险徽标：低风险中性，中/高按琥珀与红。 */
+.cx-approval__risk {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 1px 6px;
+  border-radius: var(--cx-radius-pill);
+  background: color-mix(in oklab, var(--cx-yellow) 14%, transparent);
+  color: var(--cx-yellow);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cx-approval__risk[data-risk="low"] {
+  background: var(--cx-border-soft);
+  color: var(--cx-muted);
+}
+
+.cx-approval__risk[data-risk="high"] {
+  background: var(--cx-red-soft);
+  color: var(--cx-red-text);
+}
+
+.cx-approval__result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 15px 14px;
+  padding: 9px 11px;
+  border-radius: var(--cx-radius-sm);
+  background: var(--cx-green-soft);
+  color: var(--cx-green-text);
+  font-size: 13px;
+}
+
+.cx-approval__result[data-decision="deny"] {
+  background: var(--cx-red-soft);
+  color: var(--cx-red-text);
+}

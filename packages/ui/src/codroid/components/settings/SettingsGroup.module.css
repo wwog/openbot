@@ -1,0 +1,37 @@
+/* iOS 内嵌分组列表：整体一张玻璃卡，行间发丝线由 CSS 画。
+   卡本身不能裁切——glissé 的分段控件 / 滑块 / 开关按压时会抬成透镜并
+   向外扩 8px，overflow:hidden 会把它削成一条直线。首尾行自己收回圆角。 */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  padding: 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+
+.card {
+  overflow: visible;
+  border-radius: var(--r-md);
+}
+
+.card > * + * {
+  border-top: 1px solid var(--separator-subtle);
+}
+
+/* 卡不再裁切，首尾行的悬停底色要自己贴合卡片圆角。 */
+.card > :first-child {
+  border-top-left-radius: var(--r-md);
+  border-top-right-radius: var(--r-md);
+}
+
+.card > :last-child {
+  border-bottom-left-radius: var(--r-md);
+  border-bottom-right-radius: var(--r-md);
+}

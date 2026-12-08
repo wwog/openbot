@@ -1,0 +1,63 @@
+/* 终端输出卡：比主卡更深一档，页脚单独一条。 */
+
+.cx-output {
+  overflow: hidden;
+  border: 1px solid var(--cx-card-border);
+  border-radius: var(--cx-radius-md);
+  background: var(--cx-code-bg);
+}
+
+.cx-output__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--cx-border-soft);
+  background: color-mix(in srgb, var(--cx-card) 55%, transparent);
+  color: var(--cx-muted);
+  font-family: var(--cx-font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.cx-output__pre {
+  max-height: 340px;
+  margin: 0;
+  padding: 12px 14px 14px;
+  overflow: auto;
+  color: var(--cx-text-secondary);
+  font-family: var(--cx-font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre;
+}
+
+.cx-output__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 7px 13px;
+  border-top: 1px solid var(--cx-border-soft);
+  color: var(--cx-muted);
+  font-size: 11.5px;
+}
+
+.cx-output[data-status="success"] .cx-output__foot,
+.cx-output[data-status="done"] .cx-output__foot {
+  color: var(--cx-green-text);
+}
+
+.cx-output[data-status="failed"] .cx-output__foot {
+  color: var(--cx-red-text);
+}
+
+.cx-spin {
+  animation: cx-spin 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cx-spin {
+    animation: none;
+  }
+}

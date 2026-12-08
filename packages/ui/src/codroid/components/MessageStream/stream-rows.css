@@ -1,0 +1,102 @@
+/* 流里的轻量行：日期、通知、回合操作。 */
+
+.cx-date {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 2px;
+  color: var(--cx-muted);
+  font-size: var(--cx-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.cx-notice {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--cx-muted);
+  font-size: 13.5px;
+}
+
+.cx-notice svg {
+  flex: 0 0 auto;
+  color: var(--cx-faint);
+}
+
+.cx-notice[data-tone="warning"] svg {
+  color: var(--cx-yellow);
+}
+
+.cx-notice[data-tone="error"] svg {
+  color: var(--cx-red);
+}
+
+.cx-notice__text {
+  flex: 0 0 auto;
+}
+
+.cx-notice__detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cx-faint);
+  font-size: var(--cx-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-notice__detail::before {
+  content: "·";
+  margin-right: 8px;
+}
+
+.cx-turnactions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  color: var(--cx-faint);
+  opacity: 0.55;
+  transition: opacity var(--cx-fast) var(--cx-ease);
+}
+
+.cx-turn:hover .cx-turnactions,
+.cx-turnactions:focus-within {
+  opacity: 1;
+}
+
+.cx-turnactions__btn {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: var(--cx-radius-xs);
+  color: var(--cx-faint);
+}
+
+.cx-turnactions__btn:hover {
+  background: var(--cx-hover);
+  color: var(--cx-text);
+}
+
+/* glissé 的 Menu 触发按钮默认 32 高且带玻璃底；这里只保留省略号，
+   让它和复制键同密度，不抢回合末尾的视觉。 */
+.cx-turnactions__menu > button {
+  width: 28px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  opacity: 0.75;
+}
+
+.cx-turnactions__menu > button::after {
+  display: none !important;
+}
+
+.cx-turnactions__menu > button:hover {
+  background: var(--cx-hover) !important;
+  opacity: 1;
+}

@@ -1,0 +1,131 @@
+.avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  /* 四角各自由 id 派生的半径，形成 20 种圆角矩形。 */
+  border-radius: var(--avatar-r-tl) var(--avatar-r-tr) var(--avatar-r-br)
+    var(--avatar-r-bl);
+  /* 饱和度压低到接近色块的柔度，深浅两套主题都不过分跳。 */
+  background: var(--avatar-color, hsl(var(--avatar-hue) 46% 62%));
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 240ms var(--ease-spring);
+}
+
+.avatar:active {
+  transform: scale(0.94);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+/* 图片头像：铺满整个形状，不再叠一层颜色。 */
+.image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* emoji 头像：字形大小跟随头像尺寸，居中显示。 */
+.emoji {
+  font-size: calc(var(--avatar-size) * 0.54);
+  line-height: 1;
+  user-select: none;
+}
+
+.face {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+}
+
+.eyes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--avatar-size) * 0.1);
+}
+
+/* 眼睛是圆角矩形而不是正圆：略宽于高，四角软一点。 */
+.eye {
+  display: flex;
+  width: calc(var(--avatar-size) * 0.54);
+  height: calc(var(--avatar-size) * 0.42);
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: calc(var(--avatar-size) * 0.14);
+  background: #f7f7f4;
+  transform-origin: center;
+  animation: blink 1.6s var(--ease-out) 1;
+}
+
+/* 双眼：更窄的一对眼睛，排在同一行。 */
+.eyes[data-eye="double"] .eye {
+  width: calc(var(--avatar-size) * 0.24);
+  height: calc(var(--avatar-size) * 0.32);
+  border-radius: calc(var(--avatar-size) * 0.09);
+}
+
+/* 圆眼：正圆眼眶 + 圆形瞳孔。 */
+.eyes[data-eye="round"] .eye {
+  width: calc(var(--avatar-size) * 0.42);
+  height: calc(var(--avatar-size) * 0.42);
+  border-radius: 50%;
+}
+
+/* 细眼：眯起来的一条线，没有瞳孔。 */
+.eyes[data-eye="squint"] .eye {
+  width: calc(var(--avatar-size) * 0.56);
+  height: calc(var(--avatar-size) * 0.13);
+  border-radius: calc(var(--avatar-size) * 0.065);
+}
+
+/* 瞳孔同样是圆角矩形，只是更小。 */
+.pupil {
+  display: block;
+  width: 34%;
+  height: 44%;
+  border-radius: 32%;
+  background: #16170f;
+}
+
+.eyes[data-eye="double"] .pupil {
+  width: 34%;
+  height: 46%;
+}
+
+.eyes[data-eye="round"] .pupil {
+  width: 32%;
+  height: 32%;
+  border-radius: 50%;
+}
+
+/* 静置：很慢地偶尔眨一下，相位按 id 错开。 */
+.avatar[data-idle="true"] .eye {
+  animation: blink 7.5s ease-in-out var(--avatar-delay) infinite;
+}
+
+/* 执行中：更频繁，但仍然只是偶尔一眨。 */
+.avatar[data-running="true"] .eye {
+  animation: blink 3.6s ease-in-out var(--avatar-delay) infinite;
+}
+
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}

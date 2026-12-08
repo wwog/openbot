@@ -1,0 +1,156 @@
+.row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 32px;
+  margin: 0 6px;
+  padding-inline-start: calc(var(--depth) * 14px + 16px);
+  overflow: hidden;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition:
+    background 200ms ease,
+    transform 220ms var(--ease-spring);
+}
+
+.row:hover {
+  background: var(--bg-hover);
+}
+
+.row:active {
+  transform: scale(0.985);
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+.row[data-selected="true"] {
+  background: var(--bg-active);
+  animation: rowSelect 300ms var(--ease-spring);
+}
+
+@keyframes rowSelect {
+  from {
+    transform: scale(0.985);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  text-align: start;
+}
+
+/* 行尾归档按钮占独立槽位：给主行留出右侧空间，时间不会被按钮压住。 */
+.row[data-action="true"] .main {
+  padding-inline-end: 30px;
+}
+
+.dotSlot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+}
+
+.unreadDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--unread-dot, #3f7ef7);
+  box-shadow: 0 0 0 2px
+    color-mix(in oklab, var(--unread-dot, #3f7ef7) 14%, transparent);
+}
+
+.unreadDot[data-hidden="true"] {
+  opacity: 0;
+}
+
+.unreadDot[data-muted="true"] {
+  background: var(--text-tertiary);
+  box-shadow: none;
+}
+
+.dotPlaceholder {
+  width: 3px;
+  height: 3px;
+  border-radius: var(--r-pill);
+  background: var(--separator-opaque);
+}
+
+.title {
+  overflow: hidden;
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row[data-selected="true"] .title {
+  color: var(--text-primary);
+}
+
+.row[data-muted="true"] .title {
+  color: var(--text-tertiary);
+}
+
+.flag {
+  display: flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.time {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行尾归档入口：默认隐形，悬停或键盘聚焦时浮现。 */
+.archive {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  z-index: 2;
+  display: flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition:
+    opacity 140ms ease,
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.archive:focus-visible {
+  opacity: 1;
+}
+
+.archive:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+/* 选择器按优先级升序排列，避免低优先级规则被前面的高优先级规则压住。 */
+.row:hover .archive {
+  opacity: 1;
+}

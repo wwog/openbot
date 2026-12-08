@@ -1,0 +1,37 @@
+/* 波纹层：自己是一块裁剪区，行本身保持 overflow: visible（给 glissé 透镜让位）。 */
+.layer {
+  position: absolute;
+  inset: 0;
+  /* 行内容多为 position:relative 的兄弟节点；波纹层要在它们上面才看得见，
+     但仍是纯装饰、不吃点击。 */
+  z-index: 2;
+  overflow: hidden;
+  /* 继承行的圆角，波纹不会从圆角外露出。 */
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.ripple {
+  position: absolute;
+  z-index: 0;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.1);
+  animation: ripple var(--ripple-duration) ease-out forwards;
+}
+
+@keyframes ripple {
+  0% {
+    opacity: 0.22;
+    transform: scale(0.15);
+  }
+  60% {
+    opacity: 0.1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}

@@ -1,0 +1,55 @@
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+
+.mono {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--tracking-mono);
+  text-align: end;
+}
+
+.tokenWrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reveal {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--fill-quaternary);
+  color: var(--text-primary);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+}
+
+.reveal:hover {
+  background: var(--fill-tertiary);
+}
+
+/* 端点输入现在由 glissé Input 提供材质与聚焦环，这里只限宽度与等宽字体。 */
+.input {
+  width: 240px;
+  max-width: min(46vw, 360px);
+  --lg-control-font: var(--font-mono);
+}
+
+.input input {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+@media (max-width: 560px) {
+  .input {
+    width: 180px;
+  }
+}
