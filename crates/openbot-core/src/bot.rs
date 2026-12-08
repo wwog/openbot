@@ -1,5 +1,5 @@
-//! Bot 定义与路由决定。
-//! BotSpec 是不可变前台定义；BotDecision 是模型一次结构化路由的输出。
+//! Bot 定义、BotThread 身份与路由决定。
+//! BotSpec 是不可变前台定义；BotDecision 是模型一次结构化路由的输出；BotThread 是参与者身份。
 //! 不负责执行分派、绑定存储或会话历史；这些在 actors/store。
 
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::approval::ApprovalPolicy;
-use crate::ids::{AgentRef, BotId, SessionId};
+use crate::ids::{AgentRef, BotId, ConversationId, SessionId};
 use crate::spec::{AgentLimits, ModelRef, PromptPlan, SecurityProfile};
 
 /// 前台 Bot 的不可变定义。
@@ -578,6 +578,139 @@ pub struct BotCard {
     pub level: BotLevel,
     pub visibility: BotVisibility,
     pub scope: BotScope,
+}
+
+/// BotThread 参与者；v1 只有使用者与 Bot 两种。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotThreadParticipant {
+    User,
+    Bot { bot_id: BotId },
+}
+
+impl BotThreadParticipant {
+    #[must_use]
+    pub fn bot(bot_id: BotId) -> Self {
+        Self::Bot { bot_id }
+    }
+}
+
+/// BotThread 状态；关闭后只读，不再接受新消息。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotThreadStatus {
+    Active,
+    Closed,
+}
+
+/// Bot 的对话线程身份；不是 Session，也不共享 transcript。
+///
+/// v1 只有两种参与者组合：`[User, Bot]` 与 `[Bot, Bot]`。参与者集合是在
+/// 线程上做写入校验的唯一依据；thread id 本身不携带所有权。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotThread {
+    pub id: ConversationId,
+    pub participants: Vec<BotThreadParticipant>,
+    pub scope: BotScope,
+    pub status: BotThreadStatus,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    /// durable 事件日志的下一个 seq；P1-4 接入事件写入后使用。
+    #[serde(default)]
+    pub last_seq: u64,
+}
+
+impl BotThread {
+    /// 构造用户↔Bot 线程；id 由服务端生成，不接受调用方任意替换参与者。
+    #[must_use]
+    pub fn user_bot(id: ConversationId, bot_id: BotId, scope: BotScope, now_ms: u64) -> Self {
+        Self {
+            id,
+            participants: vec![
+                BotThreadParticipant::User,
+                BotThreadParticipant::bot(bot_id),
+            ],
+            scope,
+            status: BotThreadStatus::Active,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            last_seq: 0,
+        }
+    }
+
+    /// 构造 Bot↔Bot 线程；参与者顺序在写入前规范化，避免同一对产生两个 id。
+    #[must_use]
+    pub fn bot_dm(
+        id: ConversationId,
+        first: BotId,
+        second: BotId,
+        scope: BotScope,
+        now_ms: u64,
+    ) -> Self {
+        let mut participants = vec![
+            BotThreadParticipant::bot(first),
+            BotThreadParticipant::bot(second),
+        ];
+        participants.sort();
+        Self {
+            id,
+            participants,
+            scope,
+            status: BotThreadStatus::Active,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            last_seq: 0,
+        }
+    }
+
+    /// 参与者校验：v1 固定两人且不重复，至少一个 Bot。
+    pub fn validate(&self) -> Result<(), BotProfileError> {
+        if self.id.is_empty() {
+            return Err(BotProfileError::new("thread id is empty"));
+        }
+        if self.participants.len() != 2 {
+            return Err(BotProfileError::new(
+                "thread must have exactly two participants in v1",
+            ));
+        }
+        let mut sorted = self.participants.clone();
+        sorted.sort();
+        sorted.dedup();
+        if sorted.len() != 2 {
+            return Err(BotProfileError::new("thread participants must be distinct"));
+        }
+        if sorted
+            .iter()
+            .all(|participant| matches!(participant, BotThreadParticipant::User))
+        {
+            return Err(BotProfileError::new("thread must include at least one bot"));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn has_bot(&self, bot_id: &BotId) -> bool {
+        self.participants.iter().any(
+            |participant| matches!(participant, BotThreadParticipant::Bot { bot_id: id } if id == bot_id),
+        )
+    }
+
+    #[must_use]
+    pub fn has_user(&self) -> bool {
+        self.participants
+            .iter()
+            .any(|participant| matches!(participant, BotThreadParticipant::User))
+    }
+
+    /// 同一参与者集合（顺序无关）；线程 id 冲突时用它判断能否复用。
+    #[must_use]
+    pub fn same_participants(&self, other: &[BotThreadParticipant]) -> bool {
+        let mut left = self.participants.clone();
+        let mut right = other.to_vec();
+        left.sort();
+        right.sort();
+        left == right
+    }
 }
 
 /// Store 返回的 Bot 记录；profile 不可变，时间戳由 store 维护。

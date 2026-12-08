@@ -11,21 +11,22 @@ use kameo::message::{Context, Message};
 use kameo::reply::{DelegatedReply, ReplySender};
 use openbot_core::{
     AgentRef, AgentSpec, ApprovalDecision, ApprovalId, BotId, BotProfile, BotSpec, BotSpecError,
-    BotTurnId, CancelReason, Clock, ConversationId, NodeId, ProjectId, SessionId, SessionOwner,
-    SessionRecord, SessionSpec, SessionStatus,
+    BotThread, BotThreadStatus, BotTurnId, CancelReason, Clock, ConversationId, NodeId, ProjectId,
+    SessionId, SessionOwner, SessionRecord, SessionSpec, SessionStatus,
 };
 use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
 use openbot_store::{
-    BindingStore, ConversationStore, MemoryBindingStore, MemoryConversationStore, SessionLog,
-    SessionRecordStore, SharedBotRegistry,
+    BindingStore, ConversationStore, InMemoryBotThreadStore, MemoryBindingStore,
+    MemoryBotThreadLog, MemoryConversationStore, SessionLog, SessionRecordStore, SharedBotRegistry,
+    SharedBotThreadLog, SharedBotThreadStore,
 };
 use openbot_tools::ToolRegistry;
 
 use crate::agent::{AgentActor, AgentCatalog, ProviderResolver, ResolvedAgent, spawn_agent_actor};
 use crate::bot::profile::tools::BotMessenger;
 use crate::bot::profile::{
-    ActorConfig as ProfileBotActorConfig, ChainEnvelope, Ingest as ProfileBotIngest, ParentStopped,
-    ProfileBotActor, ProfileBotBus, ProfileBotInit, ProfileBotStop,
+    ActorConfig as ProfileBotActorConfig, ChainEnvelope, ChainLedger, Ingest as ProfileBotIngest,
+    ParentStopped, ProfileBotActor, ProfileBotBus, ProfileBotInit, ProfileBotStop,
 };
 use crate::bot::{
     BotActor, BotActorConfig, BotBus, BotInit, BotServiceError, BotServices, BotSession,
@@ -61,6 +62,12 @@ pub struct SupervisorBots {
     pub bus: BotBus,
     pub bindings: Arc<dyn BindingStore>,
     pub conversations: Arc<dyn ConversationStore>,
+    /// BotThread 参与者目录；Gateway 必须使用同一实例，否则线程 ownership 会分叉。
+    pub threads: SharedBotThreadStore,
+    /// BotThread durable 日志；每 thread 单写入点。
+    pub thread_log: SharedBotThreadLog,
+    /// 链级计数账本；所有 bot actor 共享同一实例，否则 total 会按 actor 分叉。
+    pub chain: Arc<ChainLedger>,
     pub memory: SharedMemoryStore,
     pub config: BotActorConfig,
     pub specs: Vec<BotSpec>,
@@ -72,6 +79,9 @@ impl Default for SupervisorBots {
             bus: BotBus::default(),
             bindings: Arc::new(MemoryBindingStore::new()),
             conversations: Arc::new(MemoryConversationStore::new()),
+            threads: Arc::new(InMemoryBotThreadStore::new()),
+            thread_log: Arc::new(MemoryBotThreadLog::new()),
+            chain: Arc::new(ChainLedger::new()),
             memory: Arc::new(MemoryStoreMemory::new()),
             config: BotActorConfig::default(),
             specs: Vec::new(),
@@ -463,6 +473,9 @@ impl Message<EnsureProfileBot> for SupervisorActor {
         let messenger: Arc<dyn BotMessenger> = Arc::new(SupervisorBotMessenger {
             supervisor: ctx.actor_ref().clone(),
             registry: msg.registry.clone(),
+            threads: self.bot_deps.threads.clone(),
+            thread_log: self.bot_deps.thread_log.clone(),
+            clock: self.deps.clock.clone(),
             bus: msg.bus.clone(),
         });
         let actor = ProfileBotActor::spawn(ProfileBotInit {
@@ -471,6 +484,8 @@ impl Message<EnsureProfileBot> for SupervisorActor {
             provider,
             conversations: self.bot_deps.conversations.clone(),
             memory: self.bot_deps.memory.clone(),
+            chain: self.bot_deps.chain.clone(),
+            thread_log: self.bot_deps.thread_log.clone(),
             registry: msg.registry,
             services,
             messenger,
@@ -791,6 +806,9 @@ impl SupervisorActor {
 struct SupervisorBotMessenger {
     supervisor: ActorRef<SupervisorActor>,
     registry: Option<SharedBotRegistry>,
+    threads: SharedBotThreadStore,
+    thread_log: SharedBotThreadLog,
+    clock: Arc<dyn Clock>,
     bus: ProfileBotBus,
 }
 
@@ -798,16 +816,21 @@ struct SupervisorBotMessenger {
 impl BotMessenger for SupervisorBotMessenger {
     async fn send_message(
         &self,
+        sender: Arc<BotProfile>,
         target: Arc<BotProfile>,
         thread_id: ConversationId,
         text: String,
         envelope: ChainEnvelope,
-    ) -> Result<BotTurnId, String> {
+    ) -> Result<crate::bot::profile::tools::BotMessageReceipt, String> {
+        let thread_id = self
+            .bot_dm_thread(&sender, &target, thread_id)
+            .await
+            .map_err(|error| error.to_string())?;
         let reply = self
             .supervisor
             .ask(EnsureProfileBot {
                 profile: target,
-                thread_id,
+                thread_id: thread_id.clone(),
                 registry: self.registry.clone(),
                 bus: self.bus.clone(),
             })
@@ -818,10 +841,11 @@ impl BotMessenger for SupervisorBotMessenger {
             .ask(ProfileBotIngest::text(text).with_envelope(envelope))
             .await
             .map_err(|error| format!("bot actor unavailable: {error}"))?;
-        reply
+        let turn_id = reply
             .result
             .map(|accepted| accepted.turn_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(crate::bot::profile::tools::BotMessageReceipt { thread_id, turn_id })
     }
 
     async fn notify_parent_stopped(
@@ -860,6 +884,65 @@ impl BotMessenger for SupervisorBotMessenger {
             .await
             .map_err(|error| format!("bot actor unavailable: {error}"))
     }
+}
+
+impl SupervisorBotMessenger {
+    /// Bot 只能写自己参与的线程；目标不是当前线程参与者时，改投这一对 Bot 的 DM 线程。
+    /// 这是参与者边界的一部分：用户↔Bot 线程不能因为一次 bot-to-bot 消息变成三方线程。
+    async fn bot_dm_thread(
+        &self,
+        sender: &BotProfile,
+        target: &BotProfile,
+        current: ConversationId,
+    ) -> Result<ConversationId, openbot_store::BotThreadError> {
+        if let Some(thread) = self.threads.get(&current).await?
+            && thread.has_bot(&sender.id)
+            && thread.has_bot(&target.id)
+        {
+            if thread.status == BotThreadStatus::Closed {
+                return Err(openbot_store::BotThreadError::Closed(
+                    current.as_str().to_owned(),
+                ));
+            }
+            return Ok(current);
+        }
+        let thread_id = dm_thread_id(&sender.id, &target.id);
+        let now_ms = self.clock.now_ms();
+        let thread = BotThread::bot_dm(
+            thread_id.clone(),
+            sender.id.clone(),
+            target.id.clone(),
+            sender.scope.clone(),
+            now_ms,
+        );
+        let ensured = self.threads.ensure(&thread).await?;
+        if ensured.created {
+            let _ = self
+                .thread_log
+                .append(
+                    &thread.id,
+                    now_ms,
+                    None,
+                    None,
+                    openbot_core::BotThreadEventKind::ThreadStarted {
+                        participants: thread.participants.clone(),
+                        scope: thread.scope.clone(),
+                    },
+                )
+                .await;
+        }
+        Ok(thread_id)
+    }
+}
+
+/// 同一对 Bot 的 DM 线程 id 必须稳定，回复才能落回同一 thread。
+fn dm_thread_id(first: &BotId, second: &BotId) -> ConversationId {
+    let (left, right) = if first.as_str() <= second.as_str() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    ConversationId::from_string(format!("conv_dm_{}__{}", left.as_str(), right.as_str()))
 }
 
 /// 用 Supervisor 实现 BotServices；Bot task 通过它读目录/建 session/派发。
@@ -909,6 +992,33 @@ impl BotServices for SupervisorBotServices {
             }
             other => BotServiceError::Unavailable(other.to_string()),
         })
+    }
+
+    async fn dispatch_owned(
+        &self,
+        bot_id: &BotId,
+        session_id: &SessionId,
+        turn: crate::session::EnqueueTurn,
+    ) -> Result<crate::session::Accepted, BotServiceError> {
+        // owner 检查必须和 enqueue 在同一个服务边界完成；工具层先查一次只是给模型
+        // 更早的错误信息，不能作为唯一防线。
+        let info = self
+            .supervisor
+            .ask(GetSession {
+                session_id: session_id.clone(),
+            })
+            .await
+            .map_err(|error| BotServiceError::Unavailable(error.to_string()))?
+            .ok_or_else(|| BotServiceError::NotFound(session_id.to_string()))?;
+        if !matches!(
+            &info.owner,
+            SessionOwner::Bot { bot_id: owner } if owner == bot_id
+        ) {
+            return Err(BotServiceError::Rejected(format!(
+                "session {session_id} is not owned by bot {bot_id}"
+            )));
+        }
+        self.dispatch(session_id, turn).await
     }
 
     async fn cancel(
@@ -1024,6 +1134,7 @@ fn session_to_bot(info: SessionInfo) -> BotSession {
         status: info.status,
         cwd: info.cwd,
         created_at_ms: info.created_at_ms,
+        owner: info.owner,
     }
 }
 

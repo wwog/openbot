@@ -1,7 +1,8 @@
 # Bot 架构（v1）
 
-> 状态：目标规范，尚未实现。当前代码里的 Bot 仍是 `emit_decision` 路由器；
-> M10 按本文把它改成“有记忆的只读认知体”。
+> 状态：v1 目标模型；M10.1–M10.5 已实现，Session/Thread ownership、链级 total、
+> 审批策略与 durable BotThread 日志已按 2026-12-08 review 收敛。旧 `emit_decision`
+> 路由仍保留为 deprecated 兼容路径，移除前它不是本规范的执行面。
 >
 > 与 [ARCHITECTURE.md](./ARCHITECTURE.md) 的关系：ARCHITECTURE 保留跨层不变量和
 > Bot 摘要；本文展开 Bot 专属模型、协议和实现切片。两者冲突时，跨层不变量以
@@ -56,7 +57,7 @@
 |---|---|---|---|
 | Bot Profile | Bot 自己 | BotRegistry / Supervisor | 新版本追加，不改旧版本 |
 | Bot memory | Bot 自己 | MemoryStore | Bot 单写；使用者只读 |
-| BotThread 事件 | BotThreadWriter（每 thread 独占） | 参与者 BotActor | 单写、seq 单调 |
+| BotThread 事件 | BotThreadWriter（实现为 `BotThreadLog`，每 thread 独占） | 参与者 BotActor | 单写、seq 单调 |
 | Session | owner 元数据：`user/project/bot/system` | Supervisor + SessionActor | SessionWriter 单写 |
 | Session transcript | SessionActor + SessionWriter | Session 生命周期 | 单写 |
 | Session 审批 | owner Bot（bot-owned）或原审批通道 | SessionActor | first-wins |
@@ -252,7 +253,9 @@ BotTurn {
 实现方式：
 
 - `ChainEnvelope` 随 Bot-to-bot 消息传播，携带 root/parent/hop/turns/fanout/cost/deadline/intent；
-- 发送方 `ChainEnvelope::child` 先检查，接收方 actor/ingest 再 `validate` 一次；
+- 发送前由 `ChainLedger` 按 `root_turn_id` 单点分配 turns/fanout/cost；兄弟消息共享同一 total，
+  不能从父信封各自 `+1`（否则扇出会绕过上限）；
+- 预算取首次分配的快照，后续 hop 不能放宽；接收方 actor/ingest 仍按自己的 budgets `validate` 一次；
 - 超限直接拒绝，不创建目标 turn；HTTP 映射为 400 `bot chain limit`；
 - stop 时向已派生的 Bot turn 发送 `parent_stopped` 通知，**不自动取消**；
 - 链级限制由系统强制，不依赖模型自觉。
@@ -401,7 +404,7 @@ Session tool call → ApprovalRequested
       ├─ session_approvals 工具读取 approval id/risk
       ├─ resolve_session_approval：
       │    ├─ deny：任何 owned approval
-      │    └─ approve：仅 Low risk
+      │    └─ approve：Low risk 且在 template policy 内（user input 需 reason）
       └─ 更高风险：返回错误，走原有 user/project 审批通道
 ```
 
@@ -409,6 +412,9 @@ Session tool call → ApprovalRequested
 - Bot 的审批决定必须可审计；使用者可随时 stop。
 - `user/project` 拥有的 Session 保持原有审批通道，不经过 Bot。
 - Bot 不能批准 Medium/High risk；这些必须由使用者通过原有审批入口处理。
+- approve 还必须在 `SessionTemplate.approval` 内：`Never` 只能处理 `request_user_input`，
+  `PerTool` 只能处理清单内工具；超出策略必须通过回复问使用者。
+- `request_user_input` 是沟通通道，不是权限授予；approve 必须带 `reason`（用户回答）。
 - Session owner 是类型化 `SessionOwner`；Bot 派发写 `SessionOwner::Bot`，
   项目会话写 `SessionOwner::Project`，其余默认 `User`。
 
@@ -457,12 +463,21 @@ Ephemeral 事件：
 
 规则：
 
-- 每个 thread 一个单写入点（BotThreadWriter）+ 单调 `seq`；`(thread_id, seq)` 唯一。
+- 每个 thread 一个单写入点（BotThreadWriter，实现为 `BotThreadLog`）+ 单调 `seq`；`(thread_id, seq)` 唯一。
+- seq 由 SQLite `bot_threads.last_seq` 原子分配；同一 per-thread 写锁内完成 append+fsync，
+  并发写不会乱序。
 - 终态只写一次；epoch 围栏。
 - stop 是 durable 事件；派生通知也是 durable 事件。
 - thread 事件可以回放；IM 视图是投影，不是第二套真相。
+- 当前实现事件：`ThreadStarted`、`MessageAppended`、`TurnQueued`、`TurnStarted`、
+  `BotAction`、`TurnCompleted`、`TurnFailed`、`TurnStopped`、`ParentStopped`、
+  `ChainLimitReached`；路径 `data/bot_threads/{thread_id}/events.jsonl`。
+- 回放走 `GET /api/bots/{bot_id}/threads/{thread_id}/log?after=<seq>`；SSE `Last-Event-ID`
+  的日志补齐仍是后续项。
 
 ### 9.3 恢复
+
+> 目标行为；当前只在优雅停机时由 actor 结算终态，进程崩溃后的 BotTurn 恢复尚未实现。
 
 - 启动时按 `bot_threads` 索引恢复未关闭 thread。
 - 未完成的 BotTurn 写 `TurnStopped{reason=Interrupted}`，不自动重发。
@@ -483,7 +498,8 @@ Ephemeral 事件：
 | `POST /api/bots/{bot_id}/threads` | 打开使用者↔Bot 线程 |
 | `GET /api/bots/{bot_id}/threads/{thread_id}/messages` | 消息 |
 | `POST .../messages` | 发消息；返回 Accepted |
-| `GET .../events` | SSE；`id=seq`、`Last-Event-ID` |
+| `GET .../events` | SSE；`id=seq`、`Last-Event-ID`（日志补齐为后续项） |
+| `GET .../log?after=seq` | durable 事件回放；`seq` 单调 |
 | `POST .../stop` | 停当前 BotTurn；参数 `stop_derived_sessions` |
 | `GET /api/bots/{bot_id}/memory` | 使用者读记忆 |
 | `GET /api/bots/{bot_id}/sessions` | Bot 拥有的 Session 活动 |
@@ -543,9 +559,14 @@ crates/openbot-core/src/ids.rs
 crates/openbot-store/src/bot_registry.rs
   BotRegistry trait + memory/SQLite 实现
 crates/openbot-store/src/sqlite.rs
-  schema v2: bots / bot_threads（bot_threads 索引表已建，事件日志待补）
+  schema v2: bots / bot_threads（last_seq 原子分配）
 crates/openbot-store/src/bot_thread.rs
-  [待补] BotThreadStore/事件日志 + seq
+  BotThreadStore：参与者/ensure/close/next_seq + memory/SQLite 实现
+crates/openbot-store/src/bot_thread_log.rs
+  BotThreadLog：JSONL append+fsync、after/recent 回放 + memory 实现
+
+crates/openbot-core/src/bot_thread_event.rs
+  BotThreadEvent/EventKind schema v1（ThreadStarted/MessageAppended/Turn*/BotAction/...）
 
 crates/openbot-actors/src/bot/profile/
   actor.rs        (bot_id, thread_id) mailbox / 调度 / stop / parent_stopped

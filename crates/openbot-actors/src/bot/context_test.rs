@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use openbot_core::{
     AgentId, AgentRef, BotDecisionAction, BotId, BotSpec, ModelRef, PromptPlan, SessionId,
+    SessionOwner,
 };
 use openbot_model::{ModelItem, ModelResponse, ModelToolCall, StopReason, ToolChoice};
 use openbot_store::{Binding, ConversationMessage, ConversationRole};
@@ -29,6 +30,7 @@ fn sessions() -> Vec<BotSession> {
         status: openbot_core::SessionStatus::Idle,
         cwd: PathBuf::from("/tmp/ws"),
         created_at_ms: 1,
+        owner: SessionOwner::User,
     }]
 }
 

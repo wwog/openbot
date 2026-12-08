@@ -790,12 +790,14 @@
   async function selectBot(botId) {
     botState.es?.close();
     botState.botId = botId;
-    botState.threadId = `ui_${botId}`;
+    botState.threadId = null;
     $('bot-title').textContent = botId;
     $('bot-empty')?.remove();
     $('bot-messages').textContent = '';
     botStatus('加载中…', 'busy');
     try {
+      const thread = await api(`/api/bots/${encodeURIComponent(botId)}/threads`, { method: 'POST' });
+      botState.threadId = thread.id;
       const messages = await api(`/api/bots/${encodeURIComponent(botId)}/threads/${encodeURIComponent(botState.threadId)}/messages?limit=50`);
       for (const message of messages) {
         botBubble(message.role === 'user' ? 'user' : 'bot', message.text);

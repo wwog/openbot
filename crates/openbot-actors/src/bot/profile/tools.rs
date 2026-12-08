@@ -16,21 +16,29 @@ use openbot_model::ToolDefinition;
 use openbot_store::{BotListFilter, SharedBotRegistry};
 use serde_json::{Value, json};
 
-use super::chain::{BotIntent, ChainEnvelope};
+use super::chain::{BotIntent, ChainEnvelope, ChainLedger};
 use super::messages::DerivedBotTurn;
 use crate::bot::services::BotServices;
 use crate::session::{EnqueueMode, EnqueueTurn};
+
+/// 一条 Bot-to-bot 消息的落点；thread 可能因参与者边界从当前 thread 改成 DM thread。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotMessageReceipt {
+    pub thread_id: ConversationId,
+    pub turn_id: BotTurnId,
+}
 
 /// 把一条消息投递给另一个 Bot；生产实现由 Supervisor 提供。
 #[async_trait]
 pub trait BotMessenger: Send + Sync {
     async fn send_message(
         &self,
+        sender: Arc<BotProfile>,
         target: Arc<BotProfile>,
         thread_id: ConversationId,
         text: String,
         envelope: ChainEnvelope,
-    ) -> Result<BotTurnId, String>;
+    ) -> Result<BotMessageReceipt, String>;
 
     /// 通知子 turn 的上游已停止；只通知，不取消。
     async fn notify_parent_stopped(
@@ -49,6 +57,7 @@ pub struct BotToolDeps {
     pub thread_id: ConversationId,
     pub turn_id: BotTurnId,
     pub envelope: ChainEnvelope,
+    pub chain: Arc<ChainLedger>,
     pub turn_fanout: Arc<AtomicU32>,
     pub registry: Option<SharedBotRegistry>,
     pub services: Arc<dyn BotServices>,
@@ -243,11 +252,12 @@ impl BotTool for SessionSearchTool {
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(8)
             .clamp(1, 20);
-        let sessions = deps
+        let mut sessions = deps
             .services
-            .list_sessions()
+            .list_owned_sessions(&deps.profile.id)
             .await
             .map_err(|error| format!("session search failed: {error}"))?;
+        sessions.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
         let rows = sessions
             .into_iter()
             .filter(|session| {
@@ -444,7 +454,7 @@ impl BotTool for DispatchSessionTool {
             mode: EnqueueMode::Queue,
         };
         deps.services
-            .dispatch(&session_id, turn)
+            .dispatch_owned(&deps.profile.id, &session_id, turn)
             .await
             .map_err(|error| format!("dispatch failed: {error}"))?;
         Ok(BotToolOutcome {
@@ -524,15 +534,6 @@ impl BotTool for SendBotMessageTool {
             .map(|value| BotIntent::parse(value).ok_or_else(|| format!("unknown intent: {value}")))
             .transpose()?
             .unwrap_or_default();
-        let child_envelope = deps
-            .envelope
-            .child(
-                deps.turn_id.clone(),
-                now_ms(),
-                &deps.profile.budgets,
-                intent,
-            )
-            .map_err(|error| error.to_string())?;
         let used = deps.turn_fanout.fetch_add(1, Ordering::Relaxed) + 1;
         if used > deps.profile.budgets.max_fanout_per_turn {
             deps.turn_fanout.fetch_sub(1, Ordering::Relaxed);
@@ -541,10 +542,24 @@ impl BotTool for SendBotMessageTool {
                 deps.profile.budgets.max_fanout_per_turn
             ));
         }
+        let child_envelope = match deps.chain.reserve_child(
+            &deps.envelope,
+            deps.turn_id.clone(),
+            now_ms(),
+            &deps.profile.budgets,
+            intent,
+        ) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                deps.turn_fanout.fetch_sub(1, Ordering::Relaxed);
+                return Err(error.to_string());
+            }
+        };
         let target_bot_id = target.profile.id.clone();
-        let child_turn_id = deps
+        let receipt = deps
             .messenger
             .send_message(
+                deps.profile.clone(),
                 Arc::new(target.profile),
                 deps.thread_id.clone(),
                 text.to_owned(),
@@ -552,13 +567,13 @@ impl BotTool for SendBotMessageTool {
             )
             .await?;
         Ok(BotToolOutcome {
-            text: format!("message sent to {target_id}, turn {child_turn_id}"),
+            text: format!("message sent to {target_id}, turn {}", receipt.turn_id),
             dispatched_session: None,
             derived_bot_turn: Some(DerivedBotTurn {
                 parent_turn_id: deps.turn_id.clone(),
                 bot_id: target_bot_id,
-                thread_id: deps.thread_id.clone(),
-                turn_id: child_turn_id,
+                thread_id: receipt.thread_id,
+                turn_id: receipt.turn_id,
             }),
         })
     }
@@ -680,6 +695,10 @@ impl BotTool for ResolveSessionApprovalTool {
                 return Err(format!("decision must be approve/deny, got {other:?}"));
             }
         };
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let owned = deps
             .services
             .list_owned_sessions(&deps.profile.id)
@@ -707,22 +726,48 @@ impl BotTool for ResolveSessionApprovalTool {
                     approval.risk
                 ));
             }
+            // SessionTemplate policy 是 Bot 的授权边界：Never 只允许回答用户问题；
+            // PerTool 只允许清单内工具；其余策略仍受上面的 Low risk 闸门约束。
+            if !approval_within_template(
+                &deps.profile.session_template.approval,
+                &approval.tool_name,
+            ) {
+                return Err(format!(
+                    "approval for {} is outside the session template policy; ask the user",
+                    approval.tool_name
+                ));
+            }
+            if approval.tool_name == "request_user_input"
+                && reason
+                    .as_deref()
+                    .is_none_or(|reason| reason.trim().is_empty())
+            {
+                return Err(
+                    "request_user_input approval requires the user's answer in reason".to_owned(),
+                );
+            }
         }
         let resolved = deps
             .services
-            .resolve_approval(
-                &session_id,
-                approval_id,
-                decision,
-                args.get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            )
+            .resolve_approval(&session_id, approval_id, decision, reason)
             .await
             .map_err(|error| format!("resolve approval failed: {error}"))?;
         Ok(BotToolOutcome::text(
             json!({ "resolved": resolved }).to_string(),
         ))
+    }
+}
+
+/// Bot 审批的 policy 边界；`request_user_input` 是沟通通道，不是权限授予。
+fn approval_within_template(policy: &openbot_core::ApprovalPolicy, tool: &str) -> bool {
+    use openbot_core::ApprovalPolicy;
+    if tool == "request_user_input" {
+        return true;
+    }
+    match policy {
+        ApprovalPolicy::Never => false,
+        ApprovalPolicy::OnRisk | ApprovalPolicy::Always => true,
+        ApprovalPolicy::PerTool { tools } => tools.iter().any(|name| name == tool),
     }
 }
 

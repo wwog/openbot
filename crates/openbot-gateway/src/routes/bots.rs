@@ -1,12 +1,13 @@
-//! Bot Profile HTTP 处理器：创建/列表/查询/发现卡/删除/记忆读取。
+//! Bot Profile HTTP 处理器：创建/列表/查询/发现卡/删除/记忆读取/自有 Session。
 //! 只做参数校验和错误映射；持久化走 BotRegistry/MemoryStore，不创建 BotActor。
 //! BotThread/调度/停止在 routes/bot_threads.rs。
 
 use std::path::PathBuf;
 
+use openbot_actors::supervisor::{ListSessions, SessionInfo};
 use openbot_core::{
     AgentId, AgentRef, BotId, BotLevel, BotProfile, BotScope, BotVisibility, DiscoveryCard,
-    SessionTemplate,
+    SessionOwner, SessionTemplate,
 };
 use openbot_memory::{MemoryFact, MemoryScope};
 use openbot_store::{BotListFilter, BotRegistryError};
@@ -237,6 +238,36 @@ pub(super) async fn bot_memory(
     }
     .map_err(|error| ApiError::internal(format!("读取 Bot 记忆失败: {error}")))?;
     Ok(Json(facts))
+}
+
+/// 该 Bot 拥有的 Session 活动；不混入 Sessions tab。
+pub(super) async fn bot_sessions(
+    State(state): State<GatewayState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<Vec<SessionInfo>>, ApiError> {
+    let registry = state.bot_registry()?;
+    let bot_id = BotId::from_string(bot_id);
+    registry
+        .get(&bot_id)
+        .await
+        .map_err(map_bot_registry)?
+        .ok_or_else(|| ApiError::not_found(format!("Bot {bot_id} 不存在")))?;
+    let sessions = state
+        .supervisor
+        .ask(ListSessions)
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    Ok(Json(
+        sessions
+            .into_iter()
+            .filter(|session| {
+                matches!(
+                    &session.owner,
+                    SessionOwner::Bot { bot_id: owner } if owner == &bot_id
+                )
+            })
+            .collect(),
+    ))
 }
 
 fn parse_visibility(value: &str) -> Result<BotVisibility, ApiError> {

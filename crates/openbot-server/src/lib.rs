@@ -26,8 +26,9 @@ use openbot_gateway::{BotGateway, GatewayState, router};
 use openbot_memory::FileMemoryStore;
 use openbot_skills::SkillIndex;
 use openbot_store::{
-    FileBindingStore, FileConversationStore, FileSessionLog, FileSessionRecordStore, ProjectStore,
-    SessionLog, SessionRecordStore, SharedBotRegistry, SqliteStore,
+    FileBindingStore, FileBotThreadLog, FileConversationStore, FileSessionLog,
+    FileSessionRecordStore, ProjectStore, SessionLog, SessionRecordStore, SharedBotRegistry,
+    SharedBotThreadLog, SharedBotThreadStore, SqliteStore,
 };
 use openbot_tools::ToolRegistry;
 
@@ -107,6 +108,11 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     }
     let records: Arc<dyn SessionRecordStore> = store.clone();
     let projects: Arc<dyn ProjectStore> = store.clone();
+    let bot_threads: SharedBotThreadStore = store.clone();
+    let bot_thread_log: SharedBotThreadLog = Arc::new(FileBotThreadLog::new(
+        config.data_dir.join("bot_threads"),
+        bot_threads.clone(),
+    ));
     let bot_registry: SharedBotRegistry = store;
     let default_bot = build_default_bot_profile(config, agent.agent_ref());
     if bot_registry
@@ -150,6 +156,9 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         bus: bot_bus.clone(),
         bindings: Arc::new(FileBindingStore::new(&config.data_dir)),
         conversations: Arc::new(FileConversationStore::new(&config.data_dir)),
+        threads: bot_threads,
+        thread_log: bot_thread_log,
+        chain: Arc::new(openbot_actors::bot::profile::ChainLedger::new()),
         memory: Arc::new(FileMemoryStore::new(&config.data_dir)),
         config: BotActorConfig::default(),
         specs: vec![bot_spec],
@@ -208,6 +217,9 @@ pub async fn compose_with(
     let bot_bus = bots.bus.clone();
     let bot_conversations = bots.conversations.clone();
     let bot_memory = bots.memory.clone();
+    // Gateway 与 Supervisor 必须共享同一个参与者目录和日志，否则线程创建/校验会分叉。
+    let bot_threads = bots.threads.clone();
+    let bot_thread_log = bots.thread_log.clone();
     let supervisor = SupervisorActor::spawn(SupervisorInit {
         log: log.clone(),
         records,
@@ -245,6 +257,8 @@ pub async fn compose_with(
     .with_projects(projects)
     .with_bot_registry(bot_registry)
     .with_bot_memory(Some(bot_memory))
+    .with_bot_threads(Some(bot_threads))
+    .with_bot_thread_log(Some(bot_thread_log))
     .with_admin_token(admin_token);
     Ok(ServerApp {
         router: router(state).merge(router_with_config(a2a_service, a2a.edge)),

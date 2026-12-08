@@ -77,6 +77,9 @@ async fn start(
         bus: bot_bus.clone(),
         bindings: Arc::new(MemoryBindingStore::new()),
         conversations: Arc::new(MemoryConversationStore::new()),
+        threads: Arc::new(openbot_store::InMemoryBotThreadStore::new()),
+        thread_log: Arc::new(openbot_store::MemoryBotThreadLog::new()),
+        chain: Arc::new(openbot_actors::bot::profile::ChainLedger::new()),
         memory: Arc::new(MemoryStoreMemory::new()),
         config: BotActorConfig::default(),
         specs: vec![BotSpec::new(
@@ -791,9 +794,19 @@ async fn profile_bot_thread_runs_through_server_composition() {
         .to_owned();
 
     let response = client
+        .post(url(&server, &format!("/api/bots/{bot_id}/threads")))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("open thread");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let thread: Value = response.json().await.expect("thread json");
+    let thread_id = thread["id"].as_str().expect("thread id").to_owned();
+
+    let response = client
         .post(url(
             &server,
-            &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+            &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
         ))
         .json(&json!({ "text": "hi" }))
         .send()
@@ -808,7 +821,7 @@ async fn profile_bot_thread_runs_through_server_composition() {
         let response = client
             .get(url(
                 &server,
-                &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+                &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
             ))
             .send()
             .await

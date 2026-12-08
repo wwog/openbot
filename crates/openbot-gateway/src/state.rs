@@ -11,7 +11,10 @@ use openbot_actors::bus::EventBus;
 use openbot_actors::supervisor::SupervisorActor;
 use openbot_core::{AgentRef, BotId};
 use openbot_memory::SharedMemoryStore;
-use openbot_store::{ConversationStore, ProjectStore, SessionLog, SharedBotRegistry};
+use openbot_store::{
+    ConversationStore, ProjectStore, SessionLog, SharedBotRegistry, SharedBotThreadLog,
+    SharedBotThreadStore,
+};
 
 /// Bot 网关依赖；未配置时 Bot 路由返回 404。
 #[derive(Clone)]
@@ -41,6 +44,10 @@ pub struct GatewayState {
     pub profile_bus: ProfileBotBus,
     /// Bot 记忆；使用者可读，端点未配置时返回 503。
     pub bot_memory: Option<SharedMemoryStore>,
+    /// BotThread 参与者目录；必须与 Supervisor 使用同一实例。
+    pub bot_threads: Option<SharedBotThreadStore>,
+    /// BotThread durable 日志；读取端点与 ThreadStarted 写入使用同一实例。
+    pub bot_thread_log: Option<SharedBotThreadLog>,
 }
 
 impl GatewayState {
@@ -65,6 +72,8 @@ impl GatewayState {
             bot_registry: None,
             profile_bus: ProfileBotBus::default(),
             bot_memory: None,
+            bot_threads: None,
+            bot_thread_log: None,
         }
     }
 
@@ -96,6 +105,30 @@ impl GatewayState {
         self.bot_memory
             .as_ref()
             .ok_or_else(|| crate::error::ApiError::unavailable("Bot 记忆未配置"))
+    }
+
+    #[must_use]
+    pub fn with_bot_threads(mut self, threads: Option<SharedBotThreadStore>) -> Self {
+        self.bot_threads = threads;
+        self
+    }
+
+    pub fn bot_threads(&self) -> Result<&SharedBotThreadStore, crate::error::ApiError> {
+        self.bot_threads
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::unavailable("BotThread 目录未配置"))
+    }
+
+    #[must_use]
+    pub fn with_bot_thread_log(mut self, log: Option<SharedBotThreadLog>) -> Self {
+        self.bot_thread_log = log;
+        self
+    }
+
+    pub fn bot_thread_log(&self) -> Result<&SharedBotThreadLog, crate::error::ApiError> {
+        self.bot_thread_log
+            .as_ref()
+            .ok_or_else(|| crate::error::ApiError::unavailable("BotThread 日志未配置"))
     }
 
     pub fn projects(&self) -> Result<&Arc<dyn ProjectStore>, crate::error::ApiError> {

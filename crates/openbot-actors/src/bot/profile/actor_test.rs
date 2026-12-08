@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use kameo::actor::Spawn;
 use openbot_core::{
     AgentId, AgentRef, BotId, BotLevel, BotProfile, BotScope, BotTurnId, BotVisibility,
-    ConversationId, DiscoveryCard, SessionId, SessionSpec, SessionStatus, SessionTemplate, TurnId,
+    ConversationId, DiscoveryCard, SessionId, SessionOwner, SessionSpec, SessionStatus,
+    SessionTemplate, TurnId,
 };
 use openbot_memory::MemoryStoreMemory;
 use openbot_model::{ModelProvider, ModelToolCall};
@@ -57,7 +58,36 @@ impl BotServices for FakeServices {
             status: SessionStatus::Active,
             cwd: spec.cwd,
             created_at_ms: 0,
+            owner: spec.owner,
         })
+    }
+
+    async fn list_owned_sessions(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<Vec<BotSession>, BotServiceError> {
+        Ok(self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .iter()
+            .filter(|session| {
+                session.owner
+                    == SessionOwner::Bot {
+                        bot_id: bot_id.clone(),
+                    }
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn dispatch_owned(
+        &self,
+        _bot_id: &BotId,
+        session_id: &SessionId,
+        turn: EnqueueTurn,
+    ) -> Result<SessionAccepted, BotServiceError> {
+        self.dispatch(session_id, turn).await
     }
 
     async fn dispatch(
@@ -79,11 +109,12 @@ struct NoopMessenger;
 impl BotMessenger for NoopMessenger {
     async fn send_message(
         &self,
+        _sender: Arc<BotProfile>,
         _target: Arc<BotProfile>,
         _thread_id: ConversationId,
         _text: String,
         _envelope: crate::bot::profile::chain::ChainEnvelope,
-    ) -> Result<BotTurnId, String> {
+    ) -> Result<crate::bot::profile::tools::BotMessageReceipt, String> {
         Err("not used in this test".to_owned())
     }
 
@@ -108,16 +139,20 @@ struct RecordingMessenger {
 impl BotMessenger for RecordingMessenger {
     async fn send_message(
         &self,
+        _sender: Arc<BotProfile>,
         target: Arc<BotProfile>,
-        _thread_id: ConversationId,
+        thread_id: ConversationId,
         text: String,
         _envelope: crate::bot::profile::chain::ChainEnvelope,
-    ) -> Result<BotTurnId, String> {
+    ) -> Result<crate::bot::profile::tools::BotMessageReceipt, String> {
         self.sent
             .lock()
             .expect("sent")
             .push((target.id.clone(), text));
-        Ok(BotTurnId::generate())
+        Ok(crate::bot::profile::tools::BotMessageReceipt {
+            thread_id,
+            turn_id: BotTurnId::generate(),
+        })
     }
 
     async fn notify_parent_stopped(
@@ -165,6 +200,8 @@ fn init_with(
             provider,
             conversations: conversations.clone(),
             memory: Arc::new(MemoryStoreMemory::new()),
+            chain: Arc::new(crate::bot::profile::chain::ChainLedger::new()),
+            thread_log: Arc::new(openbot_store::MemoryBotThreadLog::new()),
             registry,
             services: Arc::new(FakeServices::default()),
             messenger,
@@ -284,6 +321,90 @@ async fn stop_cancels_active_turn() {
         event,
         ProfileBotEvent::Stopped { turn_id: stopped, .. } if stopped == &turn_id
     )));
+}
+
+#[tokio::test]
+async fn stop_publishes_exactly_one_terminal_event() {
+    let (init, bus, _conversations) = init(vec![FakeExchange::Hang]);
+    let log = init.thread_log.clone();
+    let thread_id = init.thread_id.clone();
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let accepted = actor.ask(Ingest::text("hang")).await.expect("ingest");
+    let turn_id = accepted.result.expect("accepted").turn_id;
+    let _ = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Thinking { .. })
+    })
+    .await;
+    actor
+        .ask(Stop {
+            turn_id: Some(turn_id.clone()),
+            stop_derived_sessions: false,
+        })
+        .await
+        .expect("stop");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut stopped = 0;
+    while let Ok(event) = rx.try_recv() {
+        if matches!(
+            event,
+            ProfileBotEvent::Stopped { turn_id: id, .. } if id == turn_id
+        ) {
+            stopped += 1;
+        }
+    }
+    assert_eq!(stopped, 1, "terminal event must be written once");
+
+    let events = log.recent(&thread_id, 50).await.expect("log");
+    let terminal = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                BotThreadEventKind::TurnStopped { .. }
+                    | BotThreadEventKind::TurnFailed { .. }
+                    | BotThreadEventKind::TurnCompleted { .. }
+            )
+        })
+        .count();
+    assert_eq!(terminal, 1, "durable terminal must be written once");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, BotThreadEventKind::TurnStopped { .. })),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn stopping_actor_marks_queued_turns_stopped() {
+    let (init, bus, _conversations) = init(vec![FakeExchange::Hang]);
+    let actor = ProfileBotActor::spawn(init);
+    let mut rx = bus.subscribe();
+    let first = actor.ask(Ingest::text("first")).await.expect("first");
+    let first_turn = first.result.expect("accepted").turn_id;
+    let _ = next_until(&mut rx, |event| {
+        matches!(event, ProfileBotEvent::Thinking { .. })
+    })
+    .await;
+    let second = actor.ask(Ingest::text("second")).await.expect("second");
+    let second_turn = second.result.expect("accepted").turn_id;
+    actor.stop_gracefully().await.expect("stop actor");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut stopped = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let ProfileBotEvent::Stopped { turn_id, .. } = event {
+            stopped.push(turn_id);
+        }
+    }
+    assert!(
+        stopped.contains(&first_turn),
+        "active turn must be terminated on shutdown"
+    );
+    assert!(
+        stopped.contains(&second_turn),
+        "queued turn must not disappear on shutdown"
+    );
 }
 
 #[tokio::test]

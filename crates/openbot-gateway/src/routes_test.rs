@@ -13,14 +13,16 @@ use openbot_actors::node::{
     RemoteCommandEnvelope, SupervisorNodeService,
 };
 use openbot_actors::session::SessionConfig;
-use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
+use openbot_actors::supervisor::{EnsureSession, SupervisorActor, SupervisorBots, SupervisorInit};
 use openbot_core::{
-    AgentId, ApprovalPolicy, BotId, BotSpec, ModelRef, PromptPlan, SessionId, ToolPolicy,
+    AgentId, AgentRef, ApprovalPolicy, BotId, BotScope, BotSpec, BotThread, ModelRef, PromptPlan,
+    SessionId, SessionOwner, SessionSpec, ToolPolicy,
 };
 use openbot_memory::MemoryStoreMemory;
 use openbot_store::{
-    InMemoryBotRegistry, MemoryBindingStore, MemoryConversationStore, MemoryProjectStore,
-    MemorySessionLog, MemorySessionRecordStore, SessionLog,
+    BotThreadStore, InMemoryBotRegistry, InMemoryBotThreadStore, MemoryBindingStore,
+    MemoryConversationStore, MemoryProjectStore, MemorySessionLog, MemorySessionRecordStore,
+    SessionLog,
 };
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -41,6 +43,7 @@ struct App {
     supervisor: kameo::actor::ActorRef<SupervisorActor>,
     model: Arc<FakeModelProvider>,
     bot_bus: BotBus,
+    bot_threads: Arc<InMemoryBotThreadStore>,
 }
 
 async fn app(exchanges: Vec<FakeExchange>, approval: ApprovalPolicy) -> App {
@@ -74,10 +77,15 @@ async fn app_with_token(
     let bot_bus = BotBus::default();
     let bot_conversations = Arc::new(MemoryConversationStore::new());
     let bot_memory = Arc::new(MemoryStoreMemory::new());
+    let bot_threads = Arc::new(InMemoryBotThreadStore::new());
+    let bot_thread_log = Arc::new(openbot_store::MemoryBotThreadLog::new());
     let bots = SupervisorBots {
         bus: bot_bus.clone(),
         bindings: Arc::new(MemoryBindingStore::new()),
         conversations: bot_conversations.clone(),
+        threads: bot_threads.clone(),
+        thread_log: bot_thread_log.clone(),
+        chain: Arc::new(openbot_actors::bot::profile::ChainLedger::new()),
         memory: bot_memory.clone(),
         config: BotActorConfig::default(),
         specs: vec![BotSpec::new(
@@ -125,6 +133,8 @@ async fn app_with_token(
     .with_projects(Arc::new(MemoryProjectStore::new()))
     .with_bot_registry(Some(bot_registry.clone()))
     .with_bot_memory(Some(bot_memory))
+    .with_bot_threads(Some(bot_threads.clone()))
+    .with_bot_thread_log(Some(bot_thread_log))
     .with_admin_token(admin_token);
     App {
         _dir: dir,
@@ -134,6 +144,7 @@ async fn app_with_token(
         supervisor,
         model,
         bot_bus,
+        bot_threads,
     }
 }
 
@@ -229,6 +240,64 @@ async fn create_list_get_and_message_roundtrip() {
         openbot_core::EventPayload::TurnCompleted { .. }
     ));
     assert_eq!(app.model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn bot_owned_sessions_are_hidden_from_the_sessions_tab() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let bot_id = create_profile_bot(&app).await;
+    let spec = SessionSpec::new(
+        AgentRef::new(AgentId::from_string("coder"), 1),
+        app._dir.path().to_path_buf(),
+    )
+    .with_owner(SessionOwner::Bot {
+        bot_id: BotId::from_string(bot_id.clone()),
+    });
+    let session = app
+        .supervisor
+        .ask(EnsureSession { spec })
+        .await
+        .expect("ensure")
+        .result
+        .expect("session");
+    let session_id = session.session_id.as_str().to_owned();
+
+    let (status, sessions) = call(&app, Method::GET, "/api/sessions", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sessions
+            .as_array()
+            .expect("array")
+            .iter()
+            .all(|row| row["session_id"] != session_id),
+        "bot session leaked into Sessions tab: {sessions}"
+    );
+
+    let (status, sessions) = call(&app, Method::GET, "/api/sessions?include_bot=true", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sessions
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|row| row["session_id"] == session_id)
+    );
+
+    let (status, owned) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/sessions"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{owned}");
+    assert!(
+        owned
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|row| row["session_id"] == session_id)
+    );
 }
 
 #[tokio::test]
@@ -891,12 +960,24 @@ async fn create_profile_bot(app: &App) -> String {
         .to_owned()
 }
 
-async fn wait_thread_messages(app: &App, bot_id: &str, min: usize) -> Value {
+async fn open_profile_thread(app: &App, bot_id: &str) -> String {
+    let (status, thread) = call(
+        app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{thread}");
+    thread["id"].as_str().expect("thread id").to_owned()
+}
+
+async fn wait_thread_messages(app: &App, bot_id: &str, thread_id: &str, min: usize) -> Value {
     for _ in 0..100 {
         let (status, body) = call(
             app,
             Method::GET,
-            &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+            &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
             None,
         )
         .await;
@@ -919,17 +1000,18 @@ async fn profile_bot_thread_runs_read_only_turn_and_replies() {
     )
     .await;
     let bot_id = create_profile_bot(&app).await;
+    let thread_id = open_profile_thread(&app, &bot_id).await;
     let (status, accepted) = call(
         &app,
         Method::POST,
-        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
         Some(json!({ "text": "hi" })),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
     assert!(accepted["turn_id"].as_str().is_some());
 
-    let messages = wait_thread_messages(&app, &bot_id, 2).await;
+    let messages = wait_thread_messages(&app, &bot_id, &thread_id, 2).await;
     let rows = messages.as_array().expect("array");
     assert!(
         rows.iter()
@@ -942,13 +1024,76 @@ async fn profile_bot_thread_runs_read_only_turn_and_replies() {
 }
 
 #[tokio::test]
-async fn profile_bot_thread_can_be_stopped() {
-    let app = app(vec![FakeExchange::Hang], ApprovalPolicy::Never).await;
+async fn profile_bot_turn_writes_durable_thread_log() {
+    let app = app(
+        vec![FakeExchange::completed(response_with_text("logged reply"))],
+        ApprovalPolicy::Never,
+    )
+    .await;
     let bot_id = create_profile_bot(&app).await;
+    let thread_id = open_profile_thread(&app, &bot_id).await;
     let (status, accepted) = call(
         &app,
         Method::POST,
-        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
+        Some(json!({ "text": "log me" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let _ = wait_thread_messages(&app, &bot_id, &thread_id, 2).await;
+
+    let (status, events) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/log"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    let events = events.as_array().expect("events array");
+    let kinds = events
+        .iter()
+        .filter_map(|event| event["kind"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(kinds.first(), Some(&"thread_started"), "{kinds:?}");
+    assert!(kinds.contains(&"message_appended"), "{kinds:?}");
+    assert!(kinds.contains(&"turn_started"), "{kinds:?}");
+    assert!(kinds.contains(&"turn_completed"), "{kinds:?}");
+    let seqs = events
+        .iter()
+        .filter_map(|event| event["seq"].as_u64())
+        .collect::<Vec<_>>();
+    assert!(
+        seqs.windows(2).all(|pair| pair[0] < pair[1]),
+        "seq must be monotonic: {seqs:?}"
+    );
+
+    let (status, replay) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/log?after=2"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert!(
+        replay
+            .as_array()
+            .expect("replay")
+            .iter()
+            .all(|event| event["seq"].as_u64().is_some_and(|seq| seq > 2))
+    );
+}
+
+#[tokio::test]
+async fn profile_bot_thread_can_be_stopped() {
+    let app = app(vec![FakeExchange::Hang], ApprovalPolicy::Never).await;
+    let bot_id = create_profile_bot(&app).await;
+    let thread_id = open_profile_thread(&app, &bot_id).await;
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
         Some(json!({ "text": "hang" })),
     )
     .await;
@@ -957,12 +1102,117 @@ async fn profile_bot_thread_can_be_stopped() {
     let (status, stopped) = call(
         &app,
         Method::POST,
-        &format!("/api/bots/{bot_id}/threads/thread_1/stop"),
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/stop"),
         Some(json!({ "stop_derived_sessions": true })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
     assert!(stopped["stopped"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn profile_bot_thread_is_bound_to_one_bot() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let owner = create_profile_bot(&app).await;
+    let other = create_profile_bot(&app).await;
+    let thread_id = open_profile_thread(&app, &owner).await;
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{other}/threads/{thread_id}/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{other}/threads/{thread_id}/messages"),
+        Some(json!({ "text": "hijack" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn user_cannot_post_into_a_bot_dm_thread() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let first = create_profile_bot(&app).await;
+    let second = create_profile_bot(&app).await;
+    let (left, right) = if first <= second {
+        (first.clone(), second.clone())
+    } else {
+        (second.clone(), first.clone())
+    };
+    let thread_id = openbot_core::ConversationId::from_string(format!("conv_dm_{left}__{right}"));
+    let thread = BotThread::bot_dm(
+        thread_id.clone(),
+        BotId::from_string(first.clone()),
+        BotId::from_string(second.clone()),
+        BotScope::default_scope(),
+        1,
+    );
+    app.bot_threads.ensure(&thread).await.expect("dm thread");
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        &format!("/api/bots/{first}/threads/{thread_id}/messages"),
+        Some(json!({ "text": "inject" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "thread_not_user");
+
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{first}/threads/{thread_id}/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn profile_bot_thread_must_be_registered_before_use() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let bot_id = create_profile_bot(&app).await;
+    let (status, body) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/threads/conv_unregistered/messages"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn open_profile_thread_is_idempotent_and_listed() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let bot_id = create_profile_bot(&app).await;
+    let first = open_profile_thread(&app, &bot_id).await;
+    let second = open_profile_thread(&app, &bot_id).await;
+    assert_eq!(first, second);
+
+    let (status, threads) = call(
+        &app,
+        Method::GET,
+        &format!("/api/bots/{bot_id}/threads"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{threads}");
+    let ids = threads
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|thread| thread["id"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![first.as_str()]);
 }
 
 #[tokio::test]
@@ -981,15 +1231,16 @@ async fn profile_bot_memory_is_readable_and_written_by_remember_tool() {
     )
     .await;
     let bot_id = create_profile_bot(&app).await;
+    let thread_id = open_profile_thread(&app, &bot_id).await;
     let (status, accepted) = call(
         &app,
         Method::POST,
-        &format!("/api/bots/{bot_id}/threads/thread_1/messages"),
+        &format!("/api/bots/{bot_id}/threads/{thread_id}/messages"),
         Some(json!({ "text": "remember my preference" })),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
-    let _ = wait_thread_messages(&app, &bot_id, 2).await;
+    let _ = wait_thread_messages(&app, &bot_id, &thread_id, 2).await;
 
     let (status, facts) = call(
         &app,

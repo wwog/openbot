@@ -102,7 +102,7 @@ AGENTS.md 的九条在这里落成可执行的架构规则：
 | `DiscoveryCard` | 从 soul 生成的 ≤200 字公开描述 + 结构化标签；跨 Bot 只传卡 |
 | `SessionTemplate` | Bot 拉起 Session 时使用的执行模板：Agent、插件/skills、sandbox、审批、workspace |
 | `BotActor` | 每 `(bot_id, thread_id)` 一个；只读认知 turn；不拥有 Session 生命周期 |
-| `BotThreadWriter` | 每个 BotThread 独占的 append/seq 写入点；参与者 BotActor 共享 |
+| `BotThreadWriter` | 每个 BotThread 独占的 append/seq 写入点（实现为 `BotThreadLog`）；参与者 BotActor 共享 |
 | `SupervisorActor` | 目录 + 生命周期 + 放置 + 排空 |
 | `NodeActor` | 远端节点代理：连接、心跳、租约、命令转发、事件回传 |
 | `Gateway` | A2A/UI/CLI 协议边缘；无业务状态 |
@@ -1571,7 +1571,7 @@ crates/
   openbot-tools      ToolSpec/registry/builtins/approvals/apply_patch
   openbot-model      ModelProvider + ModelEvent + tokenizer trait
   openbot-model-grok vendor sampler 适配层
-  openbot-store      SessionLog/TranscriptStore/SessionRecord/Project/SQLite 目录
+  openbot-store      SessionLog/TranscriptStore/SessionRecord/Project/SQLite 目录；BotThread 索引 + JSONL 日志
   openbot-sandbox-mac   macOS Seatbelt 策略与 argv（codex 同源）
   openbot-sandbox-linux bwrap argv + Landlock/seccomp helper
   openbot-sandbox-win   Windows MXC + AppContainer 后备
@@ -1625,12 +1625,15 @@ bot/
     worker.rs     BotTurn 只读工具循环
     context.rs    soul/发现卡/记忆/最近 Session 的采样
     tools.rs      bot_search/session_search/remember/dispatch_session/send_bot_message
+    chain.rs      ChainEnvelope + ChainLedger（链级 total 单点分配）
     messages.rs   Ingest/Stop/Derived/WorkerDone
     bus.rs        ProfileBotEvent
 ```
 
 `directory.rs`/`approvals.rs` 尚未独立成文件：可见性/层级校验在 `profile/tools.rs`；
-Session 审批中介仍是 M10.4 待做项。
+Session 审批中介已在 `profile/tools.rs` + `supervisor.rs` 落地（owner 校验、template policy、
+user input reason）。BotThread 目录与日志分别在 `openbot-store/src/bot_thread.rs`、
+`bot_thread_log.rs`。
 
 文件规范：
 

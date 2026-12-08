@@ -12,7 +12,7 @@ mod worker;
 
 pub use actor::{ProfileBotActor, ProfileBotInit};
 pub use bus::{ProfileBotBus, ProfileBotEvent};
-pub use chain::{BotIntent, ChainEnvelope, ChainLimitError};
+pub use chain::{BotIntent, ChainEnvelope, ChainLedger, ChainLimitError};
 pub use messages::Stop as ProfileBotStop;
 pub use messages::{
     Accepted, ActorConfig, Derived, DerivedBotTurn, Ingest, IngestReply, ParentStopped, Rejected,

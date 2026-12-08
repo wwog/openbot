@@ -1,11 +1,12 @@
 //! Bot 控制面端口：目录、创建 session、派发。
 //! Bot 不直接持有 Supervisor/SessionActor；实现由组合根注入。
+//! 涉及既有 Session 的读取/派发都带 BotId，由实现侧校验 owner；调用方不得先读后信。
 //! 错误只保留可展示信息，不包含密钥。
 
 use async_trait::async_trait;
 use openbot_core::{
     AgentRef, AgentSpec, ApprovalDecision, ApprovalId, BotId, CancelReason, SessionId,
-    SessionStatus,
+    SessionOwner, SessionStatus,
 };
 
 use crate::session::{EnqueueTurn, SessionSnapshot};
@@ -18,6 +19,7 @@ pub struct BotSession {
     pub status: SessionStatus,
     pub cwd: std::path::PathBuf,
     pub created_at_ms: u64,
+    pub owner: SessionOwner,
 }
 
 /// Bot 控制面错误。
@@ -45,6 +47,14 @@ pub trait BotServices: Send + Sync {
         turn: EnqueueTurn,
     ) -> Result<crate::session::Accepted, BotServiceError>;
 
+    /// 向 owner=bot 的 Session 派发；实现侧必须复核 owner，不能信任调用方先查过。
+    async fn dispatch_owned(
+        &self,
+        bot_id: &BotId,
+        session_id: &SessionId,
+        turn: EnqueueTurn,
+    ) -> Result<crate::session::Accepted, BotServiceError>;
+
     /// 停止派生 Session；默认 no-op 仅用于不涉及派生的测试实现。
     async fn cancel(
         &self,
@@ -54,13 +64,9 @@ pub trait BotServices: Send + Sync {
         Ok(())
     }
 
-    /// 读取 owner=bot 的 Session；默认退回全部，供旧测试实现使用。
-    async fn list_owned_sessions(
-        &self,
-        _bot_id: &BotId,
-    ) -> Result<Vec<BotSession>, BotServiceError> {
-        self.list_sessions().await
-    }
+    /// 读取 owner=bot 的 Session；Bot 的搜索/上下文/审批都只在这个集合里工作。
+    async fn list_owned_sessions(&self, bot_id: &BotId)
+    -> Result<Vec<BotSession>, BotServiceError>;
 
     /// 读取 Session 快照（含 pending approvals）。
     async fn query_session(

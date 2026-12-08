@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use kameo::actor::{ActorRef, Spawn};
 use openbot_core::{
     AgentId, AgentRef, BotId, BotSpec, ConversationId, ModelRef, PromptPlan, SessionId,
-    SessionSpec, SessionStatus,
+    SessionOwner, SessionSpec, SessionStatus,
 };
 use openbot_memory::{FileMemoryStore, MemoryScope, MemoryStore, MemoryStoreMemory};
 use openbot_store::{
@@ -62,6 +62,7 @@ impl BotServices for FakeServices {
             status: SessionStatus::Idle,
             cwd: spec.cwd,
             created_at_ms: u64::try_from(index).unwrap_or(0),
+            owner: spec.owner,
         };
         self.sessions.lock().await.push(session.clone());
         Ok(session)
@@ -90,6 +91,34 @@ impl BotServices for FakeServices {
             client_msg_id: turn.client_msg_id,
             queue_position: 1,
         })
+    }
+
+    async fn list_owned_sessions(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<Vec<BotSession>, BotServiceError> {
+        Ok(self
+            .sessions
+            .lock()
+            .await
+            .iter()
+            .filter(|session| {
+                session.owner
+                    == SessionOwner::Bot {
+                        bot_id: bot_id.clone(),
+                    }
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn dispatch_owned(
+        &self,
+        _bot_id: &BotId,
+        session_id: &SessionId,
+        turn: crate::session::EnqueueTurn,
+    ) -> Result<crate::session::Accepted, BotServiceError> {
+        self.dispatch(session_id, turn).await
     }
 }
 
@@ -183,6 +212,7 @@ fn session(id: &str) -> BotSession {
         status: SessionStatus::Idle,
         cwd: PathBuf::from("/tmp/ws"),
         created_at_ms: 1,
+        owner: SessionOwner::User,
     }
 }
 

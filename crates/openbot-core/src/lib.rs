@@ -7,6 +7,7 @@
 
 pub mod approval;
 pub mod bot;
+pub mod bot_thread_event;
 pub mod clock;
 pub mod event;
 pub mod ids;
@@ -18,8 +19,11 @@ pub mod turn;
 pub use approval::{ApprovalDecision, ApprovalPolicy, RiskLevel};
 pub use bot::{
     BotBudgets, BotCard, BotDecision, BotDecisionAction, BotLevel, BotMemoryPolicy, BotProfile,
-    BotProfileError, BotRecord, BotScope, BotSpec, BotSpecError, BotVisibility, DiscoveryCard,
-    SessionTemplate,
+    BotProfileError, BotRecord, BotScope, BotSpec, BotSpecError, BotThread, BotThreadParticipant,
+    BotThreadStatus, BotVisibility, DiscoveryCard, SessionTemplate,
+};
+pub use bot_thread_event::{
+    BOT_THREAD_EVENT_VERSION, BotThreadEvent, BotThreadEventKind, BotThreadMessageRole,
 };
 pub use clock::{Clock, SystemClock};
 pub use event::{

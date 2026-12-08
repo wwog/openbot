@@ -14,8 +14,8 @@ use openbot_core::{
 use openbot_core::{NodeId, SessionId};
 use openbot_memory::MemoryStoreMemory;
 use openbot_store::{
-    MemoryBindingStore, MemoryConversationStore, MemorySessionLog, MemorySessionRecordStore,
-    SessionRecordStore,
+    BotThreadStore, MemoryBindingStore, MemoryConversationStore, MemorySessionLog,
+    MemorySessionRecordStore, SessionRecordStore,
 };
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -416,6 +416,9 @@ async fn bot_ensure_session_dispatches_through_supervisor() {
         bus: bot_bus.clone(),
         bindings: Arc::new(MemoryBindingStore::new()),
         conversations: Arc::new(MemoryConversationStore::new()),
+        threads: Arc::new(openbot_store::InMemoryBotThreadStore::new()),
+        thread_log: Arc::new(openbot_store::MemoryBotThreadLog::new()),
+        chain: Arc::new(ChainLedger::new()),
         memory: Arc::new(MemoryStoreMemory::new()),
         config: BotActorConfig::default(),
         specs: vec![bot_spec],
@@ -484,6 +487,119 @@ async fn bot_ensure_session_dispatches_through_supervisor() {
             .iter()
             .any(|session| session.session_id == session_id)
     );
+}
+
+#[tokio::test]
+async fn bot_dm_message_is_redirected_to_a_participant_only_thread() {
+    let threads = Arc::new(openbot_store::InMemoryBotThreadStore::new());
+    let thread_log: openbot_store::SharedBotThreadLog =
+        Arc::new(openbot_store::MemoryBotThreadLog::new());
+    let bots = SupervisorBots {
+        threads: threads.clone(),
+        thread_log: thread_log.clone(),
+        ..SupervisorBots::default()
+    };
+    let fixture = fixture_with(
+        vec![FakeExchange::completed(response_with_text("ok"))],
+        Vec::new(),
+        Vec::new(),
+        bots,
+    )
+    .await;
+    let sender = bot_profile("bot_sender");
+    let target = bot_profile("bot_target");
+    let messenger = SupervisorBotMessenger {
+        supervisor: fixture.supervisor.clone(),
+        registry: None,
+        threads: threads.clone(),
+        thread_log: thread_log.clone(),
+        clock: Arc::new(openbot_core::SystemClock),
+        bus: ProfileBotBus::default(),
+    };
+    let user_thread = ConversationId::from_string("ui_bot_sender");
+    let envelope = ChainEnvelope::root(
+        BotTurnId::generate(),
+        openbot_core::SystemClock.now_ms(),
+        &sender.budgets,
+    );
+    let receipt = messenger
+        .send_message(
+            Arc::new(sender),
+            Arc::new(target),
+            user_thread.clone(),
+            "hello".to_owned(),
+            envelope,
+        )
+        .await
+        .expect("dm send");
+    assert_eq!(
+        receipt.thread_id,
+        dm_thread_id(
+            &BotId::from_string("bot_sender"),
+            &BotId::from_string("bot_target")
+        )
+    );
+    let thread = threads
+        .get(&receipt.thread_id)
+        .await
+        .expect("get")
+        .expect("dm thread registered");
+    assert!(thread.has_bot(&BotId::from_string("bot_sender")));
+    assert!(thread.has_bot(&BotId::from_string("bot_target")));
+    assert!(!thread.has_user());
+    assert!(
+        threads
+            .get(&user_thread)
+            .await
+            .expect("user thread lookup")
+            .is_none()
+    );
+
+    // 目标 Bot 的 turn 异步启动；等它把 DM 消息写进同一份日志。
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        events = thread_log
+            .recent(&receipt.thread_id, 10)
+            .await
+            .expect("thread log");
+        if events.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(events.iter().any(|event| matches!(
+        event.kind,
+        openbot_core::BotThreadEventKind::ThreadStarted { .. }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event.kind,
+        openbot_core::BotThreadEventKind::MessageAppended {
+            role: openbot_core::BotThreadMessageRole::Bot,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn dm_thread_id_is_stable_across_participant_order() {
+    let left = dm_thread_id(&BotId::from_string("bot_a"), &BotId::from_string("bot_b"));
+    let right = dm_thread_id(&BotId::from_string("bot_b"), &BotId::from_string("bot_a"));
+    assert_eq!(left, right);
+}
+
+fn bot_profile(id: &str) -> BotProfile {
+    BotProfile::new(
+        BotId::from_string(id),
+        1,
+        id,
+        "soul",
+        openbot_core::DiscoveryCard::new(format!("{id} card")).expect("card"),
+        openbot_core::BotLevel::new(0),
+        openbot_core::BotVisibility::Public,
+        openbot_core::BotScope::default_scope(),
+        AgentRef::new(AgentId::from_string("coder"), 1),
+        openbot_core::SessionTemplate::new(std::path::PathBuf::from("/tmp/ws")),
+    )
 }
 
 #[tokio::test]

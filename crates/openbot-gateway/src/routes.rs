@@ -41,8 +41,13 @@ mod bots_api;
 #[path = "routes/bot_threads.rs"]
 mod bot_threads;
 
-use bot_threads::{bot_thread_events, bot_thread_message, bot_thread_messages, bot_thread_stop};
-use bots_api::{bot_memory, create_bot, delete_bot, get_bot, get_bot_card, list_bots};
+use bot_threads::{
+    bot_thread_events, bot_thread_log, bot_thread_message, bot_thread_messages, bot_thread_stop,
+    create_bot_thread, list_bot_threads,
+};
+use bots_api::{
+    bot_memory, bot_sessions, create_bot, delete_bot, get_bot, get_bot_card, list_bots,
+};
 use projects::{create_project, delete_project, get_project, list_projects};
 
 const MAX_SESSION_NAME_CHARS: usize = 120;
@@ -64,6 +69,11 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/bots/{bot_id}", get(get_bot).delete(delete_bot))
         .route("/api/bots/{bot_id}/card", get(get_bot_card))
         .route("/api/bots/{bot_id}/memory", get(bot_memory))
+        .route("/api/bots/{bot_id}/sessions", get(bot_sessions))
+        .route(
+            "/api/bots/{bot_id}/threads",
+            get(list_bot_threads).post(create_bot_thread),
+        )
         .route(
             "/api/bots/{bot_id}/threads/{thread_id}/messages",
             get(bot_thread_messages).post(bot_thread_message),
@@ -71,6 +81,10 @@ pub fn router(state: GatewayState) -> Router {
         .route(
             "/api/bots/{bot_id}/threads/{thread_id}/events",
             get(bot_thread_events),
+        )
+        .route(
+            "/api/bots/{bot_id}/threads/{thread_id}/log",
+            get(bot_thread_log),
         )
         .route(
             "/api/bots/{bot_id}/threads/{thread_id}/stop",
@@ -128,11 +142,13 @@ pub struct CreateProjectRequest {
     pub root_path: Option<PathBuf>,
 }
 
-/// session 列表过滤。
+/// session 列表过滤；Bot 拥有的 Session 默认不混入 Sessions tab。
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ListSessionsQuery {
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub include_bot: Option<bool>,
 }
 
 /// 发消息请求。
@@ -331,6 +347,9 @@ async fn list_sessions(
     if let Some(project_id) = query.project_id.filter(|id| !id.trim().is_empty()) {
         let project_id = ProjectId::from_string(project_id);
         sessions.retain(|session| session.project_id.as_ref() == Some(&project_id));
+    }
+    if !query.include_bot.unwrap_or(false) {
+        sessions.retain(|session| !matches!(session.owner, SessionOwner::Bot { .. }));
     }
     Ok(Json(sessions))
 }

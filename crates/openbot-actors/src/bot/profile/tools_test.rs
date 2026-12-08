@@ -47,13 +47,64 @@ impl BotServices for FakeServices {
 
     async fn ensure_session(&self, spec: SessionSpec) -> Result<BotSession, BotServiceError> {
         self.ensured.lock().expect("ensured").push(spec.clone());
-        Ok(BotSession {
+        let session = BotSession {
             session_id: SessionId::generate(),
             agent: spec.agent,
             status: SessionStatus::Active,
             cwd: spec.cwd,
             created_at_ms: 0,
-        })
+            owner: spec.owner,
+        };
+        self.sessions
+            .lock()
+            .expect("sessions")
+            .push(session.clone());
+        Ok(session)
+    }
+
+    async fn list_owned_sessions(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<Vec<BotSession>, BotServiceError> {
+        Ok(self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .iter()
+            .filter(|session| {
+                session.owner
+                    == SessionOwner::Bot {
+                        bot_id: bot_id.clone(),
+                    }
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn dispatch_owned(
+        &self,
+        bot_id: &BotId,
+        session_id: &SessionId,
+        turn: EnqueueTurn,
+    ) -> Result<Accepted, BotServiceError> {
+        let owned = self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .iter()
+            .any(|session| {
+                &session.session_id == session_id
+                    && session.owner
+                        == SessionOwner::Bot {
+                            bot_id: bot_id.clone(),
+                        }
+            });
+        if !owned {
+            return Err(BotServiceError::Rejected(format!(
+                "session {session_id} is not owned by bot {bot_id}"
+            )));
+        }
+        self.dispatch(session_id, turn).await
     }
 
     async fn dispatch(
@@ -149,16 +200,20 @@ struct FakeMessenger {
 impl BotMessenger for FakeMessenger {
     async fn send_message(
         &self,
+        _sender: Arc<BotProfile>,
         target: Arc<BotProfile>,
-        _thread_id: openbot_core::ConversationId,
+        thread_id: openbot_core::ConversationId,
         text: String,
         _envelope: crate::bot::profile::chain::ChainEnvelope,
-    ) -> Result<BotTurnId, String> {
+    ) -> Result<BotMessageReceipt, String> {
         self.sent
             .lock()
             .expect("sent")
             .push((target.id.clone(), text));
-        Ok(BotTurnId::generate())
+        Ok(BotMessageReceipt {
+            thread_id,
+            turn_id: BotTurnId::generate(),
+        })
     }
 
     async fn notify_parent_stopped(
@@ -213,6 +268,7 @@ async fn deps() -> (
             thread_id: openbot_core::ConversationId::from_string("thread_1"),
             turn_id,
             envelope,
+            chain: Arc::new(crate::bot::profile::chain::ChainLedger::new()),
             turn_fanout: Arc::new(AtomicU32::new(0)),
             registry: Some(registry.clone()),
             services: services.clone(),
@@ -257,6 +313,9 @@ async fn session_search_reads_directory_metadata() {
             status: SessionStatus::Active,
             cwd: PathBuf::from("/tmp/ws"),
             created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
         });
     let tools = BotToolRegistry::new();
     let outcome = tools
@@ -268,6 +327,72 @@ async fn session_search_reads_directory_metadata() {
         .await
         .expect("search");
     assert!(outcome.text.contains("sess_1"));
+}
+
+#[tokio::test]
+async fn session_search_excludes_sessions_not_owned_by_bot() {
+    let (deps, services, _registry, _messenger) = deps().await;
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: SessionId::from_string("sess_owned"),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
+        });
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: SessionId::from_string("sess_user"),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::User,
+        });
+    let tools = BotToolRegistry::new();
+    let outcome = tools
+        .execute("session_search", &serde_json::json!({}), &deps)
+        .await
+        .expect("search");
+    assert!(outcome.text.contains("sess_owned"), "{}", outcome.text);
+    assert!(!outcome.text.contains("sess_user"), "{}", outcome.text);
+}
+
+#[tokio::test]
+async fn dispatch_session_rejects_session_owned_by_someone_else() {
+    let (deps, services, _registry, _messenger) = deps().await;
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: SessionId::from_string("sess_foreign"),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::User,
+        });
+    let tools = BotToolRegistry::new();
+    let error = tools
+        .execute(
+            "dispatch_session",
+            &serde_json::json!({"text":"inspect repo","session_id":"sess_foreign"}),
+            &deps,
+        )
+        .await
+        .expect_err("foreign session must be rejected");
+    assert!(error.contains("not owned"), "{error}");
+    assert!(services.dispatched.lock().expect("dispatched").is_empty());
 }
 
 #[tokio::test]
@@ -398,6 +523,210 @@ async fn send_bot_message_enforces_per_turn_fanout() {
 }
 
 #[tokio::test]
+async fn approval_outside_session_template_policy_is_rejected_but_deny_works() {
+    let (mut deps, services, _registry, _messenger) = deps().await;
+    let session_id = SessionId::from_string("sess_policy");
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: session_id.clone(),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
+        });
+    services.approvals.lock().expect("approvals").push((
+        session_id.clone(),
+        ApprovalInfo {
+            approval_id: ApprovalId::from_string("appr_low"),
+            call_id: "call_low".to_owned(),
+            tool_name: "exec_command".to_owned(),
+            summary: "ls".to_owned(),
+            risk: RiskLevel::Low,
+            deadline_ms: 0,
+        },
+    ));
+    let mut profile = (*deps.profile).clone();
+    profile.session_template.approval = openbot_core::ApprovalPolicy::Never;
+    deps.profile = Arc::new(profile);
+    let tools = BotToolRegistry::new();
+
+    let error = tools
+        .execute(
+            "resolve_session_approval",
+            &serde_json::json!({
+                "session_id": "sess_policy",
+                "approval_id": "appr_low",
+                "decision": "approve"
+            }),
+            &deps,
+        )
+        .await
+        .expect_err("never policy must not approve tools");
+    assert!(error.contains("session template policy"), "{error}");
+    assert!(services.resolved.lock().expect("resolved").is_empty());
+
+    tools
+        .execute(
+            "resolve_session_approval",
+            &serde_json::json!({
+                "session_id": "sess_policy",
+                "approval_id": "appr_low",
+                "decision": "deny"
+            }),
+            &deps,
+        )
+        .await
+        .expect("deny is always allowed");
+    assert_eq!(services.resolved.lock().expect("resolved").len(), 1);
+}
+
+#[tokio::test]
+async fn per_tool_policy_only_lets_the_bot_resolve_listed_tools() {
+    let (mut deps, services, _registry, _messenger) = deps().await;
+    let session_id = SessionId::from_string("sess_per_tool");
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: session_id.clone(),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
+        });
+    services.approvals.lock().expect("approvals").push((
+        session_id.clone(),
+        ApprovalInfo {
+            approval_id: ApprovalId::from_string("appr_patch"),
+            call_id: "call_patch".to_owned(),
+            tool_name: "apply_patch".to_owned(),
+            summary: "patch".to_owned(),
+            risk: RiskLevel::Low,
+            deadline_ms: 0,
+        },
+    ));
+    let mut profile = (*deps.profile).clone();
+    profile.session_template.approval = openbot_core::ApprovalPolicy::PerTool {
+        tools: vec!["exec_command".to_owned()],
+    };
+    deps.profile = Arc::new(profile);
+    let tools = BotToolRegistry::new();
+    let error = tools
+        .execute(
+            "resolve_session_approval",
+            &serde_json::json!({
+                "session_id": "sess_per_tool",
+                "approval_id": "appr_patch",
+                "decision": "approve"
+            }),
+            &deps,
+        )
+        .await
+        .expect_err("tool not listed by policy");
+    assert!(error.contains("session template policy"), "{error}");
+}
+
+#[tokio::test]
+async fn user_input_approval_requires_an_answer_and_is_allowed_under_never() {
+    let (mut deps, services, _registry, _messenger) = deps().await;
+    let session_id = SessionId::from_string("sess_input");
+    services
+        .sessions
+        .lock()
+        .expect("sessions")
+        .push(BotSession {
+            session_id: session_id.clone(),
+            agent: AgentRef::new(AgentId::from_string("coder"), 1),
+            status: SessionStatus::Active,
+            cwd: PathBuf::from("/tmp/ws"),
+            created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
+        });
+    services.approvals.lock().expect("approvals").push((
+        session_id.clone(),
+        ApprovalInfo {
+            approval_id: ApprovalId::from_string("appr_input"),
+            call_id: "call_input".to_owned(),
+            tool_name: "request_user_input".to_owned(),
+            summary: "which branch?".to_owned(),
+            risk: RiskLevel::Low,
+            deadline_ms: 0,
+        },
+    ));
+    let mut profile = (*deps.profile).clone();
+    profile.session_template.approval = openbot_core::ApprovalPolicy::Never;
+    deps.profile = Arc::new(profile);
+    let tools = BotToolRegistry::new();
+
+    let error = tools
+        .execute(
+            "resolve_session_approval",
+            &serde_json::json!({
+                "session_id": "sess_input",
+                "approval_id": "appr_input",
+                "decision": "approve"
+            }),
+            &deps,
+        )
+        .await
+        .expect_err("user input needs an answer");
+    assert!(error.contains("requires the user's answer"), "{error}");
+
+    tools
+        .execute(
+            "resolve_session_approval",
+            &serde_json::json!({
+                "session_id": "sess_input",
+                "approval_id": "appr_input",
+                "decision": "approve",
+                "reason": "main"
+            }),
+            &deps,
+        )
+        .await
+        .expect("user input is the communication channel");
+}
+
+#[tokio::test]
+async fn send_bot_message_shares_chain_totals_across_siblings() {
+    let (mut deps, _services, _registry, messenger) = deps().await;
+    let mut profile = (*deps.profile).clone();
+    profile.budgets.max_chain_turns = 2;
+    deps.profile = Arc::new(profile);
+    let tools = BotToolRegistry::new();
+    tools
+        .execute(
+            "send_bot_message",
+            &serde_json::json!({"target_bot_id":"public","text":"first"}),
+            &deps,
+        )
+        .await
+        .expect("first sibling fits");
+    let error = tools
+        .execute(
+            "send_bot_message",
+            &serde_json::json!({"target_bot_id":"same-scope","text":"second"}),
+            &deps,
+        )
+        .await
+        .expect_err("second sibling must consume the same chain total");
+    assert!(error.contains("chain turn limit"), "{error}");
+    assert_eq!(messenger.sent.lock().expect("sent").len(), 1);
+}
+
+#[tokio::test]
 async fn approval_tools_list_and_resolve_owned_session_approvals() {
     let (deps, services, _registry, _messenger) = deps().await;
     let session_id = SessionId::from_string("sess_approval");
@@ -411,6 +740,9 @@ async fn approval_tools_list_and_resolve_owned_session_approvals() {
             status: SessionStatus::Active,
             cwd: PathBuf::from("/tmp/ws"),
             created_at_ms: 0,
+            owner: SessionOwner::Bot {
+                bot_id: BotId::from_string("viewer"),
+            },
         });
     let low = ApprovalInfo {
         approval_id: ApprovalId::from_string("appr_low"),

@@ -4,19 +4,21 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kameo::actor::{Actor, ActorRef};
 use kameo::message::{Context, Message};
 use openbot_core::{
-    BotId, BotProfile, BotTurnId, CancelReason, ClientMsgId, Clock, ConversationId, SessionId,
+    BotId, BotProfile, BotThreadEventKind, BotTurnId, CancelReason, ClientMsgId, Clock,
+    ConversationId, SessionId,
 };
 use openbot_memory::SharedMemoryStore;
 use openbot_model::ModelProvider;
-use openbot_store::{ConversationStore, SharedBotRegistry};
+use openbot_store::{ConversationStore, SharedBotRegistry, SharedBotThreadLog};
 use tokio_util::sync::CancellationToken;
 
 use super::bus::{ProfileBotBus, ProfileBotEvent};
-use super::chain::ChainEnvelope;
+use super::chain::{ChainEnvelope, ChainLedger};
 use super::messages::{
     Accepted, ActorConfig, Derived, DerivedBotTurn, Ingest, IngestReply, ParentStopped, Rejected,
     Stop, StopReply, WorkerDone,
@@ -32,6 +34,8 @@ pub struct ProfileBotInit {
     pub provider: Arc<dyn ModelProvider>,
     pub conversations: Arc<dyn ConversationStore>,
     pub memory: SharedMemoryStore,
+    pub chain: Arc<ChainLedger>,
+    pub thread_log: SharedBotThreadLog,
     pub registry: Option<SharedBotRegistry>,
     pub services: Arc<dyn BotServices>,
     pub messenger: Arc<dyn BotMessenger>,
@@ -50,6 +54,8 @@ struct QueuedIngest {
 struct ActiveTurn {
     turn_id: BotTurnId,
     cancel: CancellationToken,
+    /// 终态只写一次：stop、worker 失败/停止、正常回复竞争同一个闸门。
+    terminal: Arc<AtomicBool>,
     derived_sessions: Vec<SessionId>,
     derived_bot_turns: Vec<DerivedBotTurn>,
 }
@@ -61,6 +67,8 @@ pub struct ProfileBotActor {
     provider: Arc<dyn ModelProvider>,
     conversations: Arc<dyn ConversationStore>,
     memory: SharedMemoryStore,
+    chain: Arc<ChainLedger>,
+    thread_log: SharedBotThreadLog,
     registry: Option<SharedBotRegistry>,
     services: Arc<dyn BotServices>,
     messenger: Arc<dyn BotMessenger>,
@@ -83,6 +91,8 @@ impl Actor for ProfileBotActor {
             provider: init.provider,
             conversations: init.conversations,
             memory: init.memory,
+            chain: init.chain,
+            thread_log: init.thread_log,
             registry: init.registry,
             services: init.services,
             messenger: init.messenger,
@@ -100,8 +110,49 @@ impl Actor for ProfileBotActor {
         _actor_ref: kameo::actor::WeakActorRef<Self>,
         _reason: kameo::error::ActorStopReason,
     ) -> Result<(), Self::Error> {
-        if let Some(active) = &self.active {
+        // Shutdown 时 worker 可能来不及被调度；由 actor 自己结算终态，避免 SSE 永远停在 Thinking。
+        // on_stop 是收尾路径，可以直接 await 日志；不会阻塞正常 mailbox。
+        let active = self.active.as_ref().map(|active| {
             active.cancel.cancel();
+            (!active.terminal.swap(true, Ordering::SeqCst)).then(|| active.turn_id.clone())
+        });
+        if let Some(Some(turn_id)) = active {
+            let reason = "actor stopped".to_owned();
+            let _ = self.bus.publish(ProfileBotEvent::Stopped {
+                bot_id: self.profile.id.clone(),
+                thread_id: self.thread_id.clone(),
+                turn_id: turn_id.clone(),
+                reason: reason.clone(),
+            });
+            let _ = self
+                .thread_log
+                .append(
+                    &self.thread_id,
+                    self.clock.now_ms(),
+                    Some(turn_id),
+                    None,
+                    BotThreadEventKind::TurnStopped { reason },
+                )
+                .await;
+        }
+        while let Some(queued) = self.queue.pop_front() {
+            let reason = "actor stopped while queued".to_owned();
+            let _ = self.bus.publish(ProfileBotEvent::Stopped {
+                bot_id: self.profile.id.clone(),
+                thread_id: self.thread_id.clone(),
+                turn_id: queued.turn_id.clone(),
+                reason: reason.clone(),
+            });
+            let _ = self
+                .thread_log
+                .append(
+                    &self.thread_id,
+                    self.clock.now_ms(),
+                    Some(queued.turn_id),
+                    None,
+                    BotThreadEventKind::TurnStopped { reason },
+                )
+                .await;
         }
         Ok(())
     }
@@ -131,8 +182,16 @@ impl Message<Ingest> for ProfileBotActor {
             .envelope
             .unwrap_or_else(|| ChainEnvelope::root(turn_id.clone(), now_ms, &self.profile.budgets));
         if let Err(error) = envelope.validate(now_ms, &self.profile.budgets) {
+            let message = error.to_string();
+            self.log_async(
+                Some(turn_id.clone()),
+                None,
+                BotThreadEventKind::ChainLimitReached {
+                    message: message.clone(),
+                },
+            );
             return IngestReply {
-                result: Err(Rejected::ChainLimit(error.to_string())),
+                result: Err(Rejected::ChainLimit(message)),
             };
         }
         self.queue.push_back(QueuedIngest {
@@ -180,16 +239,24 @@ impl Message<Stop> for ProfileBotActor {
                 Vec::new()
             };
             let derived_bot_turns = active.derived_bot_turns.clone();
-            let _ = self.bus.publish(ProfileBotEvent::Stopped {
-                bot_id: self.profile.id.clone(),
-                thread_id: self.thread_id.clone(),
-                turn_id: turn_id.clone(),
-                reason: if msg.stop_derived_sessions {
+            if !active.terminal.swap(true, Ordering::SeqCst) {
+                let reason = if msg.stop_derived_sessions {
                     "stopped with derived sessions".to_owned()
                 } else {
                     "stopped".to_owned()
-                },
-            });
+                };
+                let _ = self.bus.publish(ProfileBotEvent::Stopped {
+                    bot_id: self.profile.id.clone(),
+                    thread_id: self.thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    reason: reason.clone(),
+                });
+                self.log_async(
+                    Some(turn_id.clone()),
+                    None,
+                    BotThreadEventKind::TurnStopped { reason },
+                );
+            }
             if !sessions.is_empty() {
                 let services = self.services.clone();
                 tokio::spawn(async move {
@@ -223,12 +290,18 @@ impl Message<Stop> for ProfileBotActor {
             && let Some(index) = self.queue.iter().position(|item| &item.turn_id == turn_id)
         {
             self.queue.remove(index);
+            let reason = "stopped while queued".to_owned();
             let _ = self.bus.publish(ProfileBotEvent::Stopped {
                 bot_id: self.profile.id.clone(),
                 thread_id: self.thread_id.clone(),
                 turn_id: turn_id.clone(),
-                reason: "stopped while queued".to_owned(),
+                reason: reason.clone(),
             });
+            self.log_async(
+                Some(turn_id.clone()),
+                None,
+                BotThreadEventKind::TurnStopped { reason },
+            );
             return StopReply {
                 stopped: Some(turn_id.clone()),
             };
@@ -281,9 +354,14 @@ impl Message<ParentStopped> for ProfileBotActor {
         let _ = self.bus.publish(ProfileBotEvent::ParentStopped {
             bot_id: self.profile.id.clone(),
             thread_id: self.thread_id.clone(),
-            turn_id: msg.turn_id,
-            parent_turn_id: msg.parent_turn_id,
+            turn_id: msg.turn_id.clone(),
+            parent_turn_id: msg.parent_turn_id.clone(),
         });
+        self.log_async(
+            Some(msg.turn_id),
+            Some(msg.parent_turn_id),
+            BotThreadEventKind::ParentStopped,
+        );
     }
 }
 
@@ -305,6 +383,26 @@ impl Message<WorkerDone> for ProfileBotActor {
 }
 
 impl ProfileBotActor {
+    /// actor handler 不 await 外部 IO；durable 事件交给 writer 的独立 task。
+    fn log_async(
+        &self,
+        turn_id: Option<BotTurnId>,
+        parent_turn_id: Option<BotTurnId>,
+        kind: BotThreadEventKind,
+    ) {
+        let log = self.thread_log.clone();
+        let thread_id = self.thread_id.clone();
+        let ts = self.clock.now_ms();
+        tokio::spawn(async move {
+            if let Err(error) = log
+                .append(&thread_id, ts, turn_id, parent_turn_id, kind)
+                .await
+            {
+                tracing::warn!(%error, "bot thread log append failed");
+            }
+        });
+    }
+
     fn start_next(&mut self) {
         if self.active.is_some() {
             return;
@@ -313,9 +411,11 @@ impl ProfileBotActor {
             return;
         };
         let cancel = CancellationToken::new();
+        let terminal = Arc::new(AtomicBool::new(false));
         self.active = Some(ActiveTurn {
             turn_id: queued.turn_id.clone(),
             cancel: cancel.clone(),
+            terminal: terminal.clone(),
             derived_sessions: Vec::new(),
             derived_bot_turns: Vec::new(),
         });
@@ -324,9 +424,12 @@ impl ProfileBotActor {
             thread_id: self.thread_id.clone(),
             turn_id: queued.turn_id.clone(),
             envelope: queued.envelope,
+            terminal,
             provider: self.provider.clone(),
             conversations: self.conversations.clone(),
             memory: self.memory.clone(),
+            chain: self.chain.clone(),
+            thread_log: self.thread_log.clone(),
             registry: self.registry.clone(),
             services: self.services.clone(),
             messenger: self.messenger.clone(),

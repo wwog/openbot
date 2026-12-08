@@ -40,15 +40,37 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
   Profile Bot 只读 turn（发现/Session 搜索/记忆/委派/Bot-to-bot）、链级 hops/fanout/turns/cost/deadline、
   `parent_stopped`、per-turn stop、Session owner/template/审批、Bot tab UI；旧 `emit_decision` 路由保留兼容。
   详见 [BOT.md](./BOT.md)。
+- Bot 边界收敛（2026-12-08，review P0/P1）：
+  - Session ownership：`dispatch_owned` 在 Supervisor 边界复核 `SessionOwner::Bot`；
+    `session_search` 与 turn 上下文只读 `list_owned_sessions`，不再暴露其他 owner 的 Session；
+    `/api/sessions` 默认过滤 bot-owned Session，Bot tab 走 `/api/bots/{bot_id}/sessions`。
+  - Thread ownership：SQLite `bot_threads` 参与者目录落地；消息/历史/SSE/stop 都要求
+    `(bot_id, thread_id)` 参与者匹配；用户线程 id 固定为 `ui_{bot_id}`；Bot-to-bot 自动改投
+    这一对 Bot 的 DM 线程，避免把用户↔Bot 线程变成三方线程。
+  - 链级 total：`ChainLedger` 按 root_turn 单点分配 turns/fanout/cost，兄弟消息不再各自只算 +1；
+    预算取首次 hop 快照，后续 hop 不能放宽。
+  - 审批策略：`resolve_session_approval` 同时受 risk 与 `SessionTemplate.approval` 约束；
+    `request_user_input` 是沟通通道，approve 必须带 reason（用户回答）。
+  - 生命周期：stop/失败/回复竞争同一终态闸门，durable 终态只写一次；actor 停止时
+    active 与 queued turn 都写 `TurnStopped`，不再静默丢队列。
+  - Durable BotThread 日志：`bot_threads/{thread_id}/events.jsonl` append+fsync，
+    seq 由 SQLite `last_seq` 分配；事件含 ThreadStarted/MessageAppended/TurnQueued/
+    TurnStarted/BotAction/TurnCompleted/TurnFailed/TurnStopped/ParentStopped/ChainLimitReached；
+    `GET /api/bots/{bot_id}/threads/{thread_id}/log?after=` 可回放。
+  - 已知未收敛：旧 `emit_decision` 路由仍是未过滤的兼容路径；SSE 尚未按 `Last-Event-ID`
+    从日志补齐（日志回放走 `/log`）；chain ledger 只在进程内，重启后链计数从新消息重建；
+    BotTurn 崩溃恢复（启动时把未完成 turn 标 Interrupted）尚未实现；Session 审批仍只在
+    Bot 下一次 turn 注入 pending approvals，不会主动触发 Bot turn。
 
 门禁状态：
 
 - `cargo fmt --all --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过。
-- `cargo test --workspace`：全绿（含 M10 Bot registry/profile/chain/审批/UI e2e；server/进程端到端、
-  a2a、gateway、actors 子代理/用户输入、seatbelt 写入边界、apply_patch、工具 golden schema）。
-- 微基准（本机 release，最近一次）：turn 全迁移 50.1 ns/op；事件 serde 往返 752.4 ns/op
-  （多次运行有波动；未观察到稳定回归）。
+- `cargo test --workspace`：659 passed（含 M10 Bot registry/profile/chain/审批/ownership/durable log/UI e2e；
+  server/进程端到端、a2a、gateway、actors 子代理/用户输入、seatbelt 写入边界、apply_patch、
+  工具 golden schema）。
+- 微基准（本机 release，最近 3 次）：turn 全迁移 51.3–64.4 ns/op；事件 serde 往返
+  749.5–766.4 ns/op（多次运行有波动；未观察到稳定回归）。
 - 本机 HTTP 粗测：创建 session p99 1.23ms（60 次）；in-process `Accepted` p99 1.16ms（测试 `enqueue_accepted_p99_stays_within_memory_slo`）。
 - 未实现 `Strict` 模式（commit 后才 Accepted）；当前是 Balanced：Accepted 先于 durable commit。
 
@@ -442,7 +464,7 @@ M10.1 + M10.2 + M10.3 + M10.4 已完成：
 
 M10 后续项（仍属 v1，不阻塞当前实现）：
 
-- BotThread durable 事件日志（当前线程消息由 ConversationStore 持久化；stop/tool 事件只在总线）。
+- SSE `Last-Event-ID` 从 BotThread 日志补齐（当前 `/log` 可回放，实时 SSE 只走 bus）。
 - Bot Profile 更新/版本 HTTP API（registry 已支持多版本，API 目前只创建 v1）。
 - 向量检索后端（先做可插拔接口；生产 embedding/索引依赖待定）。
 
@@ -453,7 +475,7 @@ M10 后续项（仍属 v1，不阻塞当前实现）：
 | M10.1 ✅ | BotProfile/Registry、SQLite schema v2（bots/bot_threads）、发现卡、CRUD/读取、level/visibility/scope 过滤 | 创建→重启→读取；409 版本冲突；过滤正确；旧路由兼容 |
 | M10.2 ✅（基础） | BotTurn 调度、只读工具面、Bot 记忆、per-turn stop、线程消息/SSE | 脚本模型跑通；写/exec 不可见；stop 生效；Accepted p99 不退化 |
 | M10.3 ✅ | Bot-to-bot 消息、发现搜索、visibility/level 校验、链级 hops/turns/fanout/cost/deadline、parent_stopped | 低 level 不能向高 level 发起；private/scope 不可见；链上限触发；停止通知派生 turn |
-| M10.4 ✅ | Session owner 类型化、SessionTemplate 派生 Agent、Bot 拉起 Session、Bot 级审批中介（Low risk approve / 任意 deny） | owner 持久化；审批链路可审计；user/project Session 原审批不回归 |
+| M10.4 ✅ | Session owner 类型化、SessionTemplate 派生 Agent、Bot 拉起 Session、Bot 级审批中介（Low risk + template policy，任意 deny，user input 需 reason） | owner 持久化；owner 外派发被拒；审批链路可审计；user/project Session 原审批不回归 |
 | M10.5 ✅ | Bot tab：列表/创建/对话/工具卡/停止/记忆；浏览器 e2e | 创建/读取/对话/停止/层级可见性；Chrome e2e 通过 |
 
 边界：
