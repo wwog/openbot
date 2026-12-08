@@ -15,18 +15,18 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   `mcp__{server}__{tool}` 目录映射与 Tool 适配；能力缺失、未知协议版本、server 错误、子进程退出
   均返回结构化 `McpError` 或 `ToolError::Unavailable`，不静默返回空目录。
 - MCP 接线（M6）：`AgentSpec.mcp` 配置进入 `ResolvedAgent.mcp` 快照；server 启动期连接
-  `OPENBOT_MCP_SERVERS`，工具注册进统一 `ToolRegistry`；单个 server 失败只降级并写入
+  `config.json` 的 `mcp`，工具注册进统一 `ToolRegistry`；单个 server 失败只降级并写入
   `McpStartupReport`，不阻断启动。
 - `openbot-skills`（M6）：`SKILL.md` frontmatter 解析（无 YAML 依赖）、确定性目录索引、
   `render_prompt()` 只输出元数据；`load_skill` 工具按名称读取正文并按需重新校验/截断，
   无效/重复/超限 skill 记录 `SkillIssue` 而不是静默丢弃。
 - Skills 接线（M6）：`AgentSpec.skills`（roots/allow/预算）进入 `ResolvedAgent.skills`；
-  server 扫描 `OPENBOT_SKILLS_DIR`，`ContextBuilder` 注入元数据索引，`load_skill` 注册进工具目录。
+  server 扫描 `config.json` 的 `skills.roots`，`ContextBuilder` 注入元数据索引，`load_skill` 注册进工具目录。
 - `openbot-js`（M6）：Boa code mode 沙箱；VM 指令/循环/递归/工具调用/输出/脚本大小全部有硬预算，
   `tools.call` 是唯一宿主入口（同步 JSON 桥），没有文件/网络/进程全局；异步入口在阻塞线程执行，
   bridge panic 隔离为错误。
 - Code mode 接线（M6）：`AgentSpec.code_mode`（enabled/nested tools）进入 `ResolvedAgent`；
-  server 用 `OPENBOT_CODE_MODE`/`OPENBOT_CODE_MODE_TOOLS` 注册 `exec`，嵌套工具只允许显式 allowlist，
+  server 用 `config.json` 的 `codeMode.enabled`/`codeMode.tools` 注册 `exec`，嵌套工具只允许显式 allowlist，
   并复用统一 `ToolRegistry`；exec 风险为 High，一次批准覆盖脚本内调用。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker；审批、取消、队列、恢复、重试。
 - `openbot-actors::bot`：旧 `emit_decision` 路由器保留兼容；新 `profile` 运行时提供
@@ -67,43 +67,24 @@ Electron 外壳加载；服务端 `http://127.0.0.1:8787` 只暴露 API/SSE，�
 
 ```text
 OPENBOT_BIND=127.0.0.1:8787
-OPENBOT_DATA_DIR=./data
+OPENBOT_DATA_DIR=./data                   # config.json / models.json 所在目录
 OPENBOT_WORKSPACE=.
-OPENBOT_AGENT_ID=coder
-OPENBOT_MODEL_PROVIDER=deepseek
-OPENBOT_MODEL=deepseek-chat
-OPENBOT_API_BASE=https://api.deepseek.com
-OPENBOT_MODEL_PROTOCOL=chat_completions   # chat_completions | messages | responses
-OPENBOT_API_KEY_ENV=DEEPSEEK_API_KEY
-OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,update_plan,view_image,spawn_agent,send_input,wait_agent,close_agent,request_user_input,request_permissions
-OPENBOT_SANDBOX=workspace_write           # read_only | workspace_write | danger_full_access
-OPENBOT_NETWORK=0                         # 1 时沙箱内允许网络；默认 restricted
-OPENBOT_NETWORK_ALLOW=                    # 非空时只允许这些域名，经本机代理转发
-OPENBOT_WRITABLE_ROOTS=                   # 逗号分隔；workspace 之外的额外可写目录
-OPENBOT_UNREADABLE_GLOBS=                 # 如 **/.env,**/secrets/**；macOS seatbelt 生效
-OPENBOT_MAX_PROCESSES=0                   # RLIMIT_NPROC；0 不限
-OPENBOT_MAX_MEMORY_MB=0                   # RLIMIT_AS；0 不限
-OPENBOT_CPU_SECONDS=0                     # RLIMIT_CPU；0 不限
-OPENBOT_MAX_SPAWN_DEPTH=1                 # 子代理最大嵌套深度；根会话 depth=0
-OPENBOT_MCP_SERVERS=                      # JSON 数组，见下
-OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
-OPENBOT_SKILLS_DIR=                       # 逗号分隔的 skill root；需同时启用 load_skill
-OPENBOT_CODE_MODE=0                       # 1 时注册 exec 工具（OPENBOT_TOOLS 需包含 exec）
-OPENBOT_CODE_MODE_TOOLS=                  # 脚本可调用的工具，必须是 OPENBOT_TOOLS 的子集
-OPENBOT_APPROVAL=on_risk                   # never | on_risk | always
-OPENBOT_MAX_STEPS=50
-OPENBOT_MAX_TOOL_CALLS=100
-OPENBOT_MAX_TOKENS=8192
+OPENBOT_CONFIG=                           # 可选；覆盖 config.json 路径
+OPENBOT_MODELS=                           # 可选；覆盖 models.json 路径
 OPENBOT_DRAIN_TIMEOUT_MS=5000
+OPENBOT_MCP_TIMEOUT_MS=10000              # 单次 MCP 握手/请求超时
 OPENBOT_ADMIN_TOKEN=                      # 设置后 /admin/* 需要 Bearer
 OPENBOT_A2A_TOKEN=                        # 设置后 /a2a 需要 Bearer；Agent Card 声明 scheme
-OPENBOT_A2A_RATE_LIMIT=120                # 每窗口请求数；0 关闭
-OPENBOT_A2A_RATE_WINDOW_MS=60000
-OPENBOT_MOCK_MODE=echo                    # provider=mock 时：echo | hang
+OPENBOT_MOCK_MODE=echo                    # 仅 provider id=mock 时使用：echo | hang
 OPENBOT_NODE_ID=local
 OPENBOT_REMOTE_LISTEN=                    # 例如 /ip4/127.0.0.1/tcp/0
 OPENBOT_REMOTE_LEASE_MS=15000
 ```
+
+首次启动会在数据目录写入 `config.json` 与 `models.json` 骨架。模型、供应商、API key、
+工具白名单、沙箱、limits 等都在这两个文件中维护：设置页通过 `/api/providers`、
+`/api/model-defaults`、`/api/config` 读写；手工编辑 `models.json` 会在 1s 内热更新。
+没有 API key 也能启动，采样时会给出可操作的错误提示。
 
 内置工具与 codex 对齐（schema/描述/参数逐字保留）：
 
@@ -114,7 +95,7 @@ OPENBOT_REMOTE_LEASE_MS=15000
 | `apply_patch` | FREEFORM codex patch；不支持 freeform 的 provider 降级为 `{"input": "..."}` |
 | `update_plan` | 计划步骤与唯一 `in_progress` 校验 |
 | `view_image` | 读取 workspace 内图片并以 base64 交给模型 |
-| `spawn_agent` / `send_input` / `wait_agent` / `close_agent` | 真实子 session；嵌套深度由 `OPENBOT_MAX_SPAWN_DEPTH` 限制 |
+| `spawn_agent` / `send_input` / `wait_agent` / `close_agent` | 真实子 session；嵌套深度由 `config.json` 的 `limits.maxSpawnDepth` 限制 |
 | `request_user_input` | 通过审批卡提问，回答写入审批 reason 并按 question id 返回 |
 | `request_permissions` | 显式申请额外 network/file_system 权限；始终走审批 |
 
@@ -125,13 +106,13 @@ OPENBOT_REMOTE_LEASE_MS=15000
 - Windows：`openbot-sandbox-win`，MXC 优先；未启用 `mxc` feature 或 probe 失败时退到
   AppContainer 后备。
 
-`workspace_write` 只允许写 cwd、`OPENBOT_WRITABLE_ROOTS` 和临时目录，网络默认关闭。
+`workspace_write` 只允许写 cwd、`config.json` 的 `security.writableRoots` 和临时目录，网络默认关闭。
 `danger_full_access` 必须在配置中显式选择，`exec_command` 的
 `sandbox_permissions=require_escalated` 也会先经过审批。命令安全移植 codex 白名单：
 只读命令可自动批准；`rm -f`、`find -delete`、`git` 等永不自动批准；用户批准过的
 非危险命令前缀在 session 内复用。
 
-网络授权：`OPENBOT_NETWORK=1` 且 `OPENBOT_NETWORK_ALLOW` 非空时，子进程环境被注入
+网络授权：`config.json` 的 `security.network=true` 且 `security.networkAllow` 非空时，子进程环境被注入
 `HTTP(S)_PROXY`，seatbelt 只放行到本机代理端口；代理按 allowlist 放行 CONNECT/HTTP，
 DNS 和直连被拒绝。allowlist 为空表示全网络。Linux 的 allowlist 代理尚未实现，会 fail closed。
 
@@ -147,11 +128,13 @@ POST   /api/sessions                    name/project_id 可选；cwd 缺省用�
 GET    /api/sessions?project_id=...     按项目过滤
 ```
 
-MCP server 配置示例（`OPENBOT_MCP_SERVERS` 是 JSON 数组，工具名进入 `OPENBOT_TOOLS`）：
+MCP server 配置示例（config.json 的 `mcp` 数组；工具名同时加入 `agent.tools`）：
 
-```bash
-export OPENBOT_MCP_SERVERS='[{"name":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"],"env_from_parent":["MCP_TOKEN"]}]'
-export OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,mcp__filesystem__read_file
+```json
+{
+  "mcp": [{"name":"filesystem","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"],"env_from_parent":["MCP_TOKEN"]}],
+  "agent": {"tools": ["exec_command","write_stdin","apply_patch","mcp__filesystem__read_file"]}
+}
 ```
 
 `env_from_parent` 只保存变量名，值从 server 进程环境读取；MCP 子进程默认只继承
@@ -168,14 +151,16 @@ skills/
 
 server 启动期接线：
 
-```bash
-export OPENBOT_SKILLS_DIR=skills
-export OPENBOT_TOOLS=exec_command,write_stdin,apply_patch,load_skill
+```json
+{
+  "skills": {"roots": ["skills"]},
+  "agent": {"tools": ["exec_command","write_stdin","apply_patch","load_skill"]}
+}
 ```
 
-`OPENBOT_SKILLS_DIR` 扫描结果进入 `AgentSpec.skills` → `ResolvedAgent.skills`；
+`skills.roots` 扫描结果进入 `AgentSpec.skills` → `ResolvedAgent.skills`；
 `ContextBuilder` 每轮只注入 name/description 索引，正文由 `load_skill` 按需读取。
-索引非空但 `OPENBOT_TOOLS` 未启用 `load_skill` 时启动 fail fast，避免 prompt 指向不可用工具。
+索引非空但 `agent.tools` 未启用 `load_skill` 时启动 fail fast，避免 prompt 指向不可用工具。
 
 嵌入 SDK 时可直接复用同一套 API：
 

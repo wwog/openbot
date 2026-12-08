@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use openbot_actors::agent::ProviderResolver;
 use openbot_core::ApprovalPolicy;
-use openbot_model::{ModelProtocol, ToolDefinition};
+use openbot_model::ToolDefinition;
 use openbot_skills::SkillIndex;
 use openbot_tools::{Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
@@ -19,13 +19,10 @@ fn config() -> ServerConfig {
         bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8787),
         data_dir: PathBuf::from("./data"),
         workspace: PathBuf::from("."),
+        config_path: PathBuf::from("./data/config.json"),
+        models_path: PathBuf::from("./data/models.json"),
         agent_id: "coder".to_owned(),
         agent_version: 1,
-        model_provider: "fake".to_owned(),
-        model: "fake-model".to_owned(),
-        protocol: ModelProtocol::ChatCompletions,
-        base_url: "http://127.0.0.1:1".to_owned(),
-        api_key_env: "OPENBOT_TEST_MISSING_KEY_7C1".to_owned(),
         system_prompt: "be precise".to_owned(),
         allowed_tools: vec!["shell".to_owned(), "apply_patch".to_owned()],
         mcp_servers: Vec::new(),
@@ -147,13 +144,12 @@ fn agent_spec_carries_limits_tool_policy_mcp_and_skills() {
 #[test]
 fn build_agent_rejects_invalid_mcp_config() {
     let mut config = config();
-    config.model_provider = "mock".to_owned();
     config.mcp_servers = vec![McpServerRef {
         name: "bad name".to_owned(),
         command: "server".to_owned(),
         ..McpServerRef::default()
     }];
-    let error = match build_agent(&config) {
+    let error = match build_agent(&config, ModelRef::new("mock", "mock-model")) {
         Ok(_) => panic!("invalid mcp config must fail"),
         Err(error) => error,
     };
@@ -560,27 +556,17 @@ async fn exec_allowlisted_without_code_mode_is_unknown() {
 }
 
 #[test]
-fn missing_api_key_names_the_env_var_without_leaking_value() {
-    let err = match build_provider(&config()) {
-        Ok(_) => panic!("missing key must fail"),
-        Err(error) => error,
-    };
-    match err {
-        ProviderError::MissingKey(name) => assert_eq!(name, "OPENBOT_TEST_MISSING_KEY_7C1"),
-        other => panic!("unexpected error: {other:?}"),
-    }
-}
-
-#[test]
-fn mock_provider_builds_without_api_key() {
-    let mut config = config();
-    config.model_provider = "mock".to_owned();
-    config.mock_mode = "hang".to_owned();
-    let (spec, resolver) = build_agent(&config).expect("mock agent");
-    spec.validate().expect("valid");
-    assert_eq!(spec.model.provider, "mock");
-    assert_eq!(spec.model.model, "mock-model");
-    assert!(resolver.resolve(&spec.model).is_ok());
+fn mock_provider_is_resolved_without_models_json_entry() {
+    let registry = Arc::new(
+        openbot_gateway::models_config::ModelRegistry::load(std::env::temp_dir().join(format!(
+            "openbot-providers-test-{}-models.json",
+            std::process::id()
+        )))
+        .expect("registry"),
+    );
+    let resolver = AppProviderResolver::new(registry, "hang");
+    let model = ModelRef::new("mock", "mock-model");
+    assert!(resolver.resolve(&model).is_ok());
 }
 
 #[test]

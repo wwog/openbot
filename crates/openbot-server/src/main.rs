@@ -36,10 +36,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind = %config.bind,
         workspace = %config.workspace.display(),
         data_dir = %config.data_dir.display(),
-        provider = %config.model_provider,
-        model = %config.model,
-        protocol = config.protocol.as_str(),
-        base_url = %config.base_url,
+        config = %config.config_path.display(),
+        models = %config.models_path.display(),
         "server configuration loaded"
     );
     let app = compose(&config).await.map_err(|error| {
@@ -73,9 +71,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         bind = %config.bind,
         workspace = %config.workspace.display(),
         data_dir = %config.data_dir.display(),
-        provider = %config.model_provider,
-        model = %config.model,
-        protocol = config.protocol.as_str(),
         agent = %app.default_agent,
         "openbot server started"
     );

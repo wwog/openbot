@@ -15,7 +15,11 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
   平台沙箱 crate（macOS Seatbelt / Linux bwrap+Landlock / Windows MXC+AppContainer）与 codex 命令安全白名单。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker、审批 resolver、恢复。
 - `openbot-gateway`：HTTP + SSE API 边缘（不再内嵌 HTML，根路径 404）；`id=seq`、`Last-Event-ID`、lagged 断开回放。
-- `openbot-server`：组合根、env 配置、bin。
+- `openbot-server`：组合根、config.json/models.json 配置、bin。
+- 模型配置（2026-12-08）：`models.json` 为供应商/模型/默认值唯一来源（明文 key，0600，
+  1s mtime 热更新，先构建快照再原子替换）；`config.json` 承载 agent/limits/security/mcp/
+  skills/codeMode/a2a；无 key 可启动但采样给出可读错误；会话级模型切换只影响下一个 turn，
+  失效模型回退默认并落 `SessionModelChanged`。
 - `openbot-testkit`：脚本化模型（文本、工具、挂起、流错误、preflight 错误、panic）。
 - Bot（M2）：`BotSpec/BotDecision`、`ConversationStore/BindingStore`（内存+文件）、
   `BotActor` Ingest 队列、`emit_decision` 结构化路由、2 轮硬上限、fallback、dispatch/ensure_session、
@@ -27,8 +31,8 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
   HTTP `/.well-known/agent-card.json` + `POST /a2a`、文件 TaskStore；`SendStreamingMessage/SubscribeToTask`
   的 SSE 帧、`id=seq`、`Last-Event-ID` 回放。
 - 恢复/drain（M4）：Supervisor drain ack、Session 拒绝新输入/取消队列/到期取消 active/writer flush；
-  kill -9 后尾部半条截断、in-flight turn 置 Interrupted、文件日志重启恢复；事件 schema v2 写入门禁、
-  v1 日志 upcast 后 replay；`openbot-supervisord` 子进程监督、健康检查、PID、异常重启、
+  kill -9 后尾部半条截断、in-flight turn 置 Interrupted、文件日志重启恢复；事件 schema v3 写入门禁、
+  v1/v2 日志 upcast 后 replay；`openbot-supervisord` 子进程监督、健康检查、PID、异常重启、
   SIGHUP drain+restart、SIGTERM drain+退出；`/admin/drain`、`/admin/status` Bearer 保护。
 - Node/remote（M5）：NodeActor 状态机（Connecting/Ready/Unreachable/Draining/Stopped）、
   心跳租约、command_id 幂等缓存、EventSink 批量回传按 seq 去重、终态批次失败重试直到 ack；
@@ -78,7 +82,7 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
 
 - 文本流式：`TurnCompleted`、usage、TTFT 指标正常。
 - 工具往返：`shell` 调用 → `ToolResult` → 第二轮模型 → 完成。
-- 审批：`OPENBOT_APPROVAL=always` 下 UI 展示风险/参数/超时，允许后工具执行并完成。
+- 审批：`config.json` 的 `agent.approval=always` 下 UI 展示风险/参数/超时，允许后工具执行并完成。
 - UI：会话历史、流式文本、工具卡、审批卡、取消按钮均可用。
 - Bot HTTP/SSE：真实 DeepSeek 调用 `emit_decision`；`remember` 写入 memory provenance；
   同一 conversation 的第二条消息召回该事实并按“偏好中文”回答。
@@ -258,7 +262,7 @@ M5 已知边界（不阻塞 M6）：
   capability/版本门禁、真实 stdio 子进程 round-trip 与崩溃恢复。
 - Agent 配置：`AgentSpec.mcp: Vec<McpServerRef>` 参与 content_hash；校验 server 名/命令/env 冲突；
   `ResolvedAgent.mcp` 固定配置快照，`AgentHealth` 暴露 `mcp_server_count`。
-- Server 接线：`OPENBOT_MCP_SERVERS` JSON → AgentSpec；启动期并行连接并按配置顺序注册工具；
+- Server 接线：`config.json` 的 `mcp` → AgentSpec；启动期并行连接并按配置顺序注册工具；
   `env_from_parent` 只解析变量名；单 server 失败/工具名冲突只降级进 `McpStartupReport`，不阻断启动；
   `ServerApp` 暴露报告，allowlist 在降级时允许缺失的 `mcp__` 工具、内置工具拼写仍 fail fast。
 - 接线契约测试：JSON 配置解析、spec 校验/hash golden、connector 注册/冲突/降级、真实 spawn 失败经
@@ -271,7 +275,7 @@ M5 已知边界（不阻塞 M6）：
   ToolRegistry 端到端加载。
 - skills 接线：`AgentSpec.skills`（roots/allow/max_index_chars）参与 content_hash；
   `ResolvedAgent.skills` 在 resolve 时扫描并按 allow 过滤；`AgentHealth` 暴露 skill/issue 计数。
-- server 接线：`OPENBOT_SKILLS_DIR` → SkillPolicy；`ContextBuilder` 每轮注入元数据索引；
+- server 接线：`config.json` 的 `skills.roots` → SkillPolicy；`ContextBuilder` 每轮注入元数据索引；
   `build_tools` 注册 `load_skill`，索引非空但未启用该工具时 fail fast；`ServerApp.skills` 暴露 issues。
 - skills 接线契约测试：spec 校验/hash、resolved allowlist、context prompt 隔离正文、
   server compose 扫描、缺 `load_skill` 权限拒绝启动。
@@ -283,7 +287,7 @@ M5 已知边界（不阻塞 M6）：
   脚本大小）、sandbox 无 ambient host、bridge panic 隔离、async 阻塞执行。
 - code mode 接线：`AgentSpec.code_mode`（enabled/tools）参与 content_hash；`ResolvedAgent.code_mode`
   快照；`AgentHealth` 暴露开关。
-- server 接线：`OPENBOT_CODE_MODE`/`OPENBOT_CODE_MODE_TOOLS` → exec 注册；嵌套 registry 只含显式
+- server 接线：`config.json` 的 `codeMode` → exec 注册；嵌套 registry 只含显式
   allowlist 且必须是 Agent 工具策略子集，并排除 exec 自身；exec 风险 High（一次批准覆盖脚本内调用）；
   缺 exec/tool 时启动 fail fast。
 - code mode 接线契约测试：provider 注册/嵌套执行/未知工具/权限 fail fast、真实 `compose` 后经

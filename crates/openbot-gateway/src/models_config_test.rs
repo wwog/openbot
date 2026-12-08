@@ -5,13 +5,20 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
+use openbot_actors::agent::ProviderResolver;
 
 fn temp_path() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    std::env::temp_dir().join(format!("openbot-models-{nanos}.json"))
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "openbot-models-{}-{nanos}-{unique}.json",
+        std::process::id()
+    ))
 }
 
 fn registry() -> ModelRegistry {
@@ -27,7 +34,10 @@ fn first_boot_writes_skeleton_and_starts_without_a_key() {
     assert!(providers[0].api_key.is_empty());
     let default = registry.effective_default().expect("default");
     assert_eq!(default, ModelRef::new("deepseek", "deepseek-chat"));
-    assert!(registry.resolve(&default).is_ok(), "missing key must not block resolution");
+    assert!(
+        registry.resolve(&default).is_ok(),
+        "missing key must not block resolution"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -111,7 +121,9 @@ fn external_edit_is_picked_up_after_the_poll_interval() {
     let path = registry.path().to_path_buf();
     let mut file: ModelsFile =
         serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("parse");
-    file.providers[0].models.push(ProviderModel::new("deepseek-reasoner"));
+    file.providers[0]
+        .models
+        .push(ProviderModel::new("deepseek-reasoner"));
     fs::write(&path, serde_json::to_string_pretty(&file).expect("json")).expect("write");
 
     // 轮询间隔 1s；显式等待后读取应看到新模型。

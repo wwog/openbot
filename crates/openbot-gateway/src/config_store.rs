@@ -2,6 +2,7 @@
 //! 负责首次启动写骨架、读取与校验后原子保存；不负责模型/密钥（在 models.json）。
 //! bind/dataDir/workspace 允许 env 覆盖，但文件仍是可读的默认值。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
@@ -10,6 +11,35 @@ use std::sync::RwLock;
 
 use openbot_core::McpServerRef;
 use serde::{Deserialize, Serialize};
+
+/// config.json 内的 MCP server；camelCase 与设置页一致，构建 AgentSpec 时转 core 类型。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerConfig {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env_from_parent: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+}
+
+impl From<McpServerConfig> for McpServerRef {
+    fn from(config: McpServerConfig) -> Self {
+        Self {
+            name: config.name,
+            command: config.command,
+            args: config.args,
+            env: config.env,
+            env_from_parent: config.env_from_parent,
+            cwd: config.cwd,
+        }
+    }
+}
 
 /// agent 定义；model 不在这里，模型由 models.json 的默认值决定。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +124,7 @@ pub struct AppConfig {
     pub limits: LimitsConfig,
     pub security: SecurityConfig,
     #[serde(default)]
-    pub mcp: Vec<McpServerRef>,
+    pub mcp: Vec<McpServerConfig>,
     pub skills: SkillsConfig,
     pub code_mode: CodeModeConfig,
     pub a2a: A2aConfig,
@@ -267,9 +297,11 @@ fn validate(config: &AppConfig) -> Result<(), String> {
         if server.name.trim().is_empty() || server.command.trim().is_empty() {
             return Err("mcp name and command must be non-empty".to_owned());
         }
-        if !server.name.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
-        }) {
+        if !server
+            .name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+        {
             return Err(format!(
                 "mcp server name `{}` must match [A-Za-z0-9_-]",
                 server.name

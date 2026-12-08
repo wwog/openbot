@@ -126,6 +126,12 @@ async fn supervisord_recovers_child_after_kill9_and_drains_on_update() {
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&data).expect("data");
     std::fs::create_dir_all(&workspace).expect("workspace");
+    // 模型唯一来源是 models.json；这里让子进程默认使用可 hang 的 mock。
+    std::fs::write(
+        data.join("models.json"),
+        r#"{"version":1,"providers":[{"id":"mock","name":"Mock","api":"chat","baseUrl":"http://127.0.0.1:1","apiKey":"","enabled":true,"models":[{"id":"mock-model","contextWindow":128000,"maxOutputTokens":128,"enabled":true}]}],"defaults":{"defaultModel":{"provider":"mock","model":"mock-model"},"fastModel":null}}"#,
+    )
+    .expect("models");
     let port = free_port();
     let base = format!("http://127.0.0.1:{port}");
     let health_url = format!("{base}/healthz");
@@ -150,9 +156,7 @@ async fn supervisord_recovers_child_after_kill9_and_drains_on_update() {
         .env("OPENBOT_BIND", format!("127.0.0.1:{port}"))
         .env("OPENBOT_DATA_DIR", &data)
         .env("OPENBOT_WORKSPACE", &workspace)
-        .env("OPENBOT_MODEL_PROVIDER", "mock")
         .env("OPENBOT_MOCK_MODE", "hang")
-        .env("OPENBOT_APPROVAL", "never")
         .env("OPENBOT_DRAIN_TIMEOUT_MS", "500")
         .env("RUST_LOG", "warn")
         .kill_on_drop(true)

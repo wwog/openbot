@@ -7,11 +7,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::*;
 
 fn temp_path() -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    std::env::temp_dir().join(format!("openbot-config-{nanos}.json"))
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "openbot-config-{}-{nanos}-{unique}.json",
+        std::process::id()
+    ))
 }
 
 fn defaults() -> AppConfig {

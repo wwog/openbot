@@ -135,6 +135,11 @@ impl TurnWorker {
 
     /// 主循环；正常结束前一定回报 Finish，取消时直接返回（actor 已写终态）。
     pub async fn run(mut self) {
+        tracing::debug!(
+            provider = %self.model.provider,
+            model = %self.model.model,
+            "turn model resolved"
+        );
         self.publish_status(TurnState::Sampling, "正在准备模型请求…可取消");
         let mut step = 0_u32;
         let mut final_text = String::new();

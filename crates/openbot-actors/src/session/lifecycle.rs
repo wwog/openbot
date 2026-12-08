@@ -142,10 +142,10 @@ impl SessionActor {
         &mut self,
         override_model: Option<&ModelRef>,
     ) -> (Arc<dyn ModelProvider>, ModelRef) {
+        // 顺序固定：单 turn 覆盖 > 会话模型 > Agent 创建时的默认模型。
         let requested = override_model
             .cloned()
             .or_else(|| self.state.model.clone())
-            .or_else(|| self.providers.default_model())
             .unwrap_or_else(|| self.agent.spec.model.clone());
         if let Ok(provider) = self.providers.resolve(&requested) {
             return (provider, requested);

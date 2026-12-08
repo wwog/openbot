@@ -31,6 +31,15 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RELOAD_INTERVAL: Duration = Duration::from_secs(1);
 
+/// 没有可用模型时 agent 仍需要非空 ModelRef；解析为固定占位 provider。
+pub const PLACEHOLDER_PROVIDER: &str = "unconfigured";
+pub const PLACEHOLDER_MODEL: &str = "unconfigured";
+
+#[must_use]
+pub fn placeholder_model() -> ModelRef {
+    ModelRef::new(PLACEHOLDER_PROVIDER, PLACEHOLDER_MODEL)
+}
+
 /// 单个模型的持久化能力；字段名与前端一致（camelCase）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,10 +237,7 @@ impl Snapshot {
         for provider in file.providers.iter().filter(|provider| provider.enabled) {
             for model in provider.models.iter().filter(|model| model.enabled) {
                 let compiled = build_provider(provider, model)?;
-                providers.insert(
-                    (provider.id.clone(), model.id.clone()),
-                    compiled,
-                );
+                providers.insert((provider.id.clone(), model.id.clone()), compiled);
             }
         }
         Ok(Self { file, providers })
@@ -314,7 +320,9 @@ impl ModelRegistry {
         }
         let file = match fs::read_to_string(&self.path)
             .map_err(|error| error.to_string())
-            .and_then(|raw| serde_json::from_str::<ModelsFile>(&raw).map_err(|error| error.to_string()))
+            .and_then(|raw| {
+                serde_json::from_str::<ModelsFile>(&raw).map_err(|error| error.to_string())
+            })
             .and_then(Snapshot::build)
         {
             Ok(snapshot) => snapshot,
@@ -370,6 +378,16 @@ impl ModelRegistry {
         self.current().file.effective_default()
     }
 
+    /// 是否为当前已启用且可解析的模型；无密钥仍算可用（采样时给出错误）。
+    #[must_use]
+    pub fn has_model(&self, model: &ModelRef) -> bool {
+        let snapshot = self.current();
+        snapshot
+            .providers
+            .contains_key(&(model.provider.clone(), model.model.clone()))
+            || (model.provider == PLACEHOLDER_PROVIDER && model.model == PLACEHOLDER_MODEL)
+    }
+
     pub fn upsert(&self, draft: ProviderDraft) -> Result<ProviderView, String> {
         let _write = self.write.lock().map_err(|_| "模型配置不可用".to_owned())?;
         let mut file = self.file();
@@ -423,11 +441,7 @@ impl ModelRegistry {
             enabled: draft.enabled,
             models,
         };
-        match file
-            .providers
-            .iter_mut()
-            .find(|provider| provider.id == id)
-        {
+        match file.providers.iter_mut().find(|provider| provider.id == id) {
             Some(slot) => *slot = record.clone(),
             None => file.providers.push(record.clone()),
         }
@@ -519,6 +533,13 @@ impl openbot_actors::agent::ProviderResolver for ModelRegistry {
         model: &ModelRef,
     ) -> Result<Arc<dyn ModelProvider>, openbot_actors::agent::AgentError> {
         let snapshot = self.current();
+        if model.provider == PLACEHOLDER_PROVIDER && model.model == PLACEHOLDER_MODEL {
+            return Ok(Arc::new(UnconfiguredProvider::new(
+                ModelProtocol::ChatCompletions,
+                &ProviderModel::new(PLACEHOLDER_MODEL),
+                PLACEHOLDER_PROVIDER.to_owned(),
+            )));
+        }
         snapshot
             .providers
             .get(&(model.provider.clone(), model.model.clone()))
@@ -556,7 +577,7 @@ fn build_provider(
         model.id.clone(),
     );
     config.max_tokens = Some(model.max_output_tokens);
-    config.context_window = model.context_window;
+    config.context_window = u64::from(model.context_window);
     config.idle_timeout = IDLE_TIMEOUT;
     config.total_timeout = TOTAL_TIMEOUT;
     let provider = GrokModel::new(config)
@@ -605,7 +626,7 @@ impl UnconfiguredProvider {
                 structured_output: StructuredOutputSupport::default(),
                 prompt_cache: PromptCacheSupport::default(),
                 multiple_system: true,
-                max_context_tokens: model.context_window,
+                max_context_tokens: u64::from(model.context_window),
                 max_output_tokens: model.max_output_tokens,
             },
         }
@@ -720,7 +741,9 @@ fn unique_id(providers: &[ProviderRecord], name: &str) -> String {
 }
 
 fn path_metadata_mtime(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 fn write_file(path: &Path, file: &ModelsFile) -> Result<(), String> {

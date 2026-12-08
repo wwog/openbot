@@ -22,8 +22,9 @@ use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
 use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
 use openbot_core::{AgentRef, AgentSpec, BotId};
+use openbot_gateway::config_store::{AppConfig, ConfigStore};
+use openbot_gateway::models_config::{ModelRegistry, placeholder_model};
 use openbot_gateway::{BotGateway, GatewayState, ServerInfo, router};
-use openbot_gateway::settings_store::SettingsStore;
 use openbot_memory::FileMemoryStore;
 use openbot_skills::SkillIndex;
 use openbot_store::{
@@ -36,7 +37,8 @@ use openbot_tools::ToolRegistry;
 use crate::config::ServerConfig;
 use crate::mcp_tools::McpStartupReport;
 use crate::providers::{
-    ProviderError, build_agent, build_bot_spec, build_default_bot_profile, build_tools,
+    AppProviderResolver, ProviderError, build_agent, build_bot_spec, build_default_bot_profile,
+    build_tools,
 };
 
 /// 组装完成的服务器组件；bin 只需要 router。
@@ -70,7 +72,7 @@ pub enum ServerError {
     DataDir(String),
     #[error("failed to load session records: {0}")]
     Records(String),
-    #[error("failed to load ui settings: {0}")]
+    #[error("failed to load configuration: {0}")]
     Settings(String),
     #[error(transparent)]
     Provider(#[from] ProviderError),
@@ -81,23 +83,26 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
     tokio::fs::create_dir_all(&config.data_dir)
         .await
         .map_err(|error| ServerError::DataDir(error.to_string()))?;
-    let settings = Arc::new(
-        SettingsStore::load(
-            config.data_dir.join("ui-settings.json"),
-            SettingsStore::seed(
-                &config.model_provider,
-                &provider_display_name(&config.model_provider),
-                api_from_protocol(config.protocol.as_str()),
-                &config.base_url,
-                &config.model,
-                Some(config.api_key_env.clone()),
-            ),
-        )
-        .map_err(|error| ServerError::Settings(error.to_string()))?,
+    // models.json 是模型唯一来源；首启由注册表写骨架，无密钥也能启动。
+    let registry = Arc::new(
+        ModelRegistry::load(&config.models_path)
+            .map_err(|error| ServerError::Settings(error.to_string()))?,
     );
-    let selected = settings.selected_model();
-    let (agent, providers) = build_agent(config, selected.as_ref())?;
-    let bot_spec = build_bot_spec(config, agent.agent_ref(), selected.as_ref());
+    let model = registry
+        .effective_default()
+        .unwrap_or_else(placeholder_model);
+    let agent = build_agent(config, model.clone())?;
+    let providers: Arc<dyn openbot_actors::agent::ProviderResolver> = Arc::new(
+        AppProviderResolver::new(registry.clone(), &config.mock_mode),
+    );
+    let bot_spec = build_bot_spec(config, agent.agent_ref(), &model);
+    let mut config_defaults =
+        AppConfig::skeleton(config.data_dir.clone(), config.workspace.clone());
+    config_defaults.agent.system_prompt = config.system_prompt.clone();
+    let config_store = Arc::new(
+        ConfigStore::load_or_create(&config.config_path, config_defaults)
+            .map_err(|error| ServerError::Settings(error.to_string()))?,
+    );
     let skills = Arc::new(SkillIndex::load_roots(&config.skill_roots));
     let built_tools = build_tools(config, &agent.mcp, skills.clone(), &agent.code_mode).await?;
     tokio::fs::create_dir_all(&config.data_dir)
@@ -184,33 +189,29 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         config: BotActorConfig::default(),
         specs: vec![bot_spec],
     };
-    let server_info = match &selected {
-        Some(model) => ServerInfo {
-            provider: model.provider.clone(),
-            model: model.model.clone(),
-            protocol: protocol_label(&model.api).to_owned(),
-            base_url: model.base_url.clone(),
-            api_key_configured: true,
-            workspace: config.workspace.display().to_string(),
-            agent: format!("{}/v{}", config.agent_id, config.agent_version),
-        },
-        None => ServerInfo {
-            provider: config.model_provider.clone(),
-            model: config.model.clone(),
-            protocol: config.protocol.as_str().to_owned(),
-            base_url: config.base_url.clone(),
-            // 只暴露是否配置，密钥值不离开进程；mock 不需要 key。
-            api_key_configured: config.model_provider == "mock"
-                || std::env::var(&config.api_key_env)
-                    .map(|value| !value.trim().is_empty())
-                    .unwrap_or(false),
-            workspace: config.workspace.display().to_string(),
-            agent: format!("{}/v{}", config.agent_id, config.agent_version),
-        },
+    let file = registry.file();
+    let provider_record = file
+        .providers
+        .iter()
+        .find(|provider| provider.id == model.provider);
+    let server_info = ServerInfo {
+        provider: model.provider.clone(),
+        model: model.model.clone(),
+        protocol: provider_record
+            .map(|provider| protocol_label(&provider.api).to_owned())
+            .unwrap_or_else(|| "chat_completions".to_owned()),
+        base_url: provider_record
+            .map(|provider| provider.base_url.clone())
+            .unwrap_or_default(),
+        api_key_configured: provider_record
+            .map(|provider| !provider.api_key.trim().is_empty())
+            .unwrap_or(false),
+        workspace: config.workspace.display().to_string(),
+        agent: format!("{}/v{}", config.agent_id, config.agent_version),
     };
     compose_with(
         agent,
-        Arc::new(providers),
+        providers,
         Arc::new(built_tools.registry),
         log,
         records,
@@ -223,7 +224,8 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         a2a,
         Some(bot_registry),
         Some(server_info),
-        Some(settings),
+        Some(registry),
+        Some(config_store),
     )
     .await
     .map(|mut app| {
@@ -250,7 +252,8 @@ pub async fn compose_with(
     a2a: A2aConfig,
     bot_registry: Option<SharedBotRegistry>,
     server_info: Option<ServerInfo>,
-    settings: Option<Arc<SettingsStore>>,
+    models: Option<Arc<ModelRegistry>>,
+    config: Option<Arc<ConfigStore>>,
 ) -> Result<ServerApp, ServerError> {
     let initial_records = records
         .list()
@@ -309,7 +312,8 @@ pub async fn compose_with(
     .with_bot_threads(Some(bot_threads))
     .with_bot_thread_log(Some(bot_thread_log))
     .with_admin_token(admin_token)
-    .with_settings(settings);
+    .with_models(models)
+    .with_config(config);
     let state = match server_info {
         Some(info) => state.with_server_info(info),
         None => state,
@@ -337,37 +341,11 @@ pub fn session_config(config: &ServerConfig) -> SessionConfig {
     }
 }
 
-/// 设置文件里存的 API 类型；与前端下拉一致。
-fn api_from_protocol(protocol: &str) -> &'static str {
-    match protocol {
-        "responses" => "responses",
-        "messages" => "anthropic",
-        _ => "chat",
-    }
-}
-
-/// 反向映射：设置页展示的协议标签。
+/// 设置页展示的协议标签。
 fn protocol_label(api: &str) -> &'static str {
     match api {
         "responses" => "responses",
         "anthropic" => "messages",
         _ => "chat_completions",
-    }
-}
-
-/// 种子供应商的展示名；未知 id 只做首字母大写，不引入额外配置。
-fn provider_display_name(id: &str) -> String {
-    match id {
-        "deepseek" => "DeepSeek".to_owned(),
-        "openai" => "OpenAI".to_owned(),
-        "anthropic" => "Anthropic".to_owned(),
-        "mock" => "Mock".to_owned(),
-        other => {
-            let mut chars = other.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => "Provider".to_owned(),
-            }
-        }
     }
 }

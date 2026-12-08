@@ -4,7 +4,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use openbot_core::ApprovalPolicy;
-use openbot_model::ModelProtocol;
 use openbot_server::compose;
 use openbot_server::config::ServerConfig;
 use openbot_tools::ToolContext;
@@ -16,17 +15,20 @@ fn config(
     tools: Vec<&str>,
     nested: Vec<&str>,
 ) -> ServerConfig {
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        data_dir.join("models.json"),
+        r#"{"version":1,"providers":[{"id":"mock","name":"Mock","api":"chat","baseUrl":"http://127.0.0.1:1","apiKey":"","enabled":true,"models":[{"id":"mock-model","contextWindow":128000,"maxOutputTokens":128,"enabled":true}]}],"defaults":{"defaultModel":{"provider":"mock","model":"mock-model"},"fastModel":null}}"#,
+    )
+    .unwrap();
     ServerConfig {
         bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-        data_dir,
+        data_dir: data_dir.clone(),
         workspace,
+        config_path: data_dir.join("config.json"),
+        models_path: data_dir.join("models.json"),
         agent_id: "coder".to_owned(),
         agent_version: 1,
-        model_provider: "mock".to_owned(),
-        model: "mock-model".to_owned(),
-        protocol: ModelProtocol::ChatCompletions,
-        base_url: "http://127.0.0.1:1".to_owned(),
-        api_key_env: "OPENBOT_CODE_MODE_E2E_UNSET_KEY".to_owned(),
         system_prompt: "be precise".to_owned(),
         allowed_tools: tools.into_iter().map(str::to_owned).collect(),
         mcp_servers: Vec::new(),

@@ -1650,11 +1650,12 @@ user input reason）。BotThread 目录与日志分别在 `openbot-store/src/bot
 
 ### 18.1 配置
 
-- `openbot.toml`：server、storage、providers、agents、bots、security、limits、telemetry。
-- `agents/*.toml`：AgentSpec；`bots/*.toml`：BotProfile + SessionTemplate。
+- `${OPENBOT_DATA_DIR}/config.json`（camelCase）：bind/dataDir/workspace、agent（id/version/systemPrompt/tools/approval）、limits、security、mcp、skills、codeMode、a2a 限流。首次启动写骨架；`PUT /api/config` 校验后原子保存；bind/workspace 变更需重启生效。
+- `${OPENBOT_DATA_DIR}/models.json`（camelCase，0600）：version、providers（id/name/api/baseUrl/apiKey/enabled/models）、defaults（defaultModel/fastModel）。模型唯一来源；供应商/模型/默认值只经设置 API 或该文件修改。
+- 密钥：provider API key 以明文只存 `models.json`（权限 0600），读取接口按设置页 1:1 回传；tokens 仍在 env。密钥值不进入 AgentSpec/事件/日志。
+- bootstrap env 只保留 `OPENBOT_BIND`、`OPENBOT_DATA_DIR`、`OPENBOT_WORKSPACE`、`OPENBOT_CONFIG`、`OPENBOT_MODELS`、tokens、remote；不再读取 provider/model/env-key 配置。
 - `skills/*/SKILL.md`；`prompts/`；项目 `AGENTS.md`。
-- 密钥：env/keyring，配置只存 ref。
-- 配置校验失败 fail fast；未知字段告警，不静默忽略。
+- 配置校验失败 fail fast；`models.json` 热更新失败保留旧快照，不静默清空。
 
 ### 18.2 目录
 
@@ -1670,8 +1671,8 @@ data/
 
 ### 18.3 部署
 
-- 单进程：`openbot server --config openbot.toml`。
-- 控制面/worker：`--role control|worker`；NodeActor 连接。
+- 单进程：`openbot-server`；bootstrap env 指向 dataDir/config.json/models.json。
+- 控制面/worker：NodeActor 连接（`OPENBOT_REMOTE_LISTEN` / `OPENBOT_NODE_ID`）。
 - 自更新：`openbot-supervisord` 管理 binary；drain 协议；health/ready。
 - TLS：A2A/UI 终止在 gateway 或 reverse proxy。
 - 端口：UI/API、A2A、admin、metrics；默认绑定 localhost。
@@ -1818,38 +1819,40 @@ TurnLoopError = Host | Invariant | Log | Config
 
 ### E. 配置示例
 
-```toml
-[server]
-bind = "127.0.0.1:8787"
-data_dir = "./data"
-role = "standalone"
+`data/config.json`：
 
-[[providers]]
-id = "openai"
-base_url = "https://api.openai.com/v1"
-api_backend = "responses"
-api_key_env = "OPENAI_API_KEY"
+```json
+{
+  "bind": "127.0.0.1:8787",
+  "dataDir": "./data",
+  "workspace": ".",
+  "agent": {
+    "id": "coder",
+    "version": 1,
+    "systemPrompt": "...",
+    "tools": ["exec_command", "write_stdin", "apply_patch", "update_plan", "view_image"],
+    "approval": "on_risk"
+  },
+  "limits": {"maxSteps": 50, "maxToolCalls": 100, "turnTimeoutMs": 1800000, "maxOutputTokens": 8192, "maxSpawnDepth": 1},
+  "security": {"sandbox": "workspace_write", "network": false, "networkAllow": [], "writableRoots": [], "unreadableGlobs": [], "maxProcesses": 0, "maxMemoryMb": 0, "cpuSeconds": 0},
+  "mcp": [],
+  "skills": {"roots": [], "allow": [], "maxIndexChars": 0},
+  "codeMode": {"enabled": false, "tools": []},
+  "a2a": {"rateLimit": 120, "rateWindowMs": 60000}
+}
+```
 
-[[providers]]
-id = "anthropic"
-base_url = "https://api.anthropic.com/v1"
-api_backend = "messages"
-api_key_env = "ANTHROPIC_API_KEY"
-extra_headers = { "anthropic-version" = "2023-06-01" }
+`data/models.json`（0600；密钥明文只在这里）：
 
-[agents.coder]
-model = "openai/gpt-5.1-codex"
-prompt = "codex"
-tools = ["exec_command", "write_stdin", "apply_patch", "update_plan", "view_image", "spawn_agent", "send_input", "wait_agent", "close_agent"]
-sandbox = "workspace-write"
-network = "restricted"
-approval = "on-request"
-
-[limits]
-max_steps = 50
-max_tool_calls = 100
-turn_timeout_secs = 1800
-max_spawn_depth = 1
+```json
+{
+  "version": 1,
+  "providers": [
+    {"id": "openai", "name": "OpenAI", "api": "responses", "baseUrl": "https://api.openai.com/v1", "apiKey": "", "enabled": true,
+     "models": [{"id": "gpt-5.1-codex", "contextWindow": 400000, "maxOutputTokens": 32000, "enabled": true}]}
+  ],
+  "defaults": {"defaultModel": {"provider": "openai", "model": "gpt-5.1-codex"}, "fastModel": null}
+}
 ```
 
 ---

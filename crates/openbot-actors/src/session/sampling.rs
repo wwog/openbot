@@ -25,11 +25,7 @@ impl TurnWorker {
         loop {
             attempt += 1;
             let request = self.model_request(step, items.clone(), tools.clone());
-            let stream = match self
-                .provider
-                .stream(request, self.cancel.clone())
-                .await
-            {
+            let stream = match self.provider.stream(request, self.cancel.clone()).await {
                 Ok(stream) => stream,
                 Err(error) => {
                     if self.should_retry(&error, false, attempt) {

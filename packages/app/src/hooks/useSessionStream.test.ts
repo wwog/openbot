@@ -42,8 +42,8 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     deleteProvider: async () => undefined,
     listModels: async () => [],
     getModelDefaults: async () => ({
-      default_model: null,
-      fast_model: null,
+      defaultModel: null,
+      fastModel: null,
     }),
     saveModelDefaults: async (defaults: ModelDefaultsWire) => defaults,
     discoverModels: async () => ({ models: [] }),

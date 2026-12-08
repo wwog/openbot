@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
-use crate::settings_store::SettingsStore;
+use crate::models_config::ModelRegistry;
 use crate::state::{BotGateway, GatewayState};
 
 struct App {
@@ -145,19 +145,8 @@ async fn app_with_token(
         workspace: dir.path().display().to_string(),
         agent: "coder/v1".to_owned(),
     })
-    .with_settings(Some(Arc::new(
-        SettingsStore::load(
-            dir.path().join("ui-settings.json"),
-            SettingsStore::seed(
-                "fake",
-                "Fake",
-                "chat",
-                "http://127.0.0.1:1",
-                "fake-model",
-                None,
-            ),
-        )
-        .expect("settings store"),
+    .with_models(Some(Arc::new(
+        ModelRegistry::load(dir.path().join("models.json")).expect("models registry"),
     )))
     .with_admin_token(admin_token);
     App {
@@ -228,30 +217,29 @@ async fn health_and_readiness_are_exposed() {
 }
 
 #[tokio::test]
-async fn provider_settings_round_trip_without_exposing_keys() {
+async fn provider_settings_round_trip_with_plaintext_key() {
     let app = app(Vec::new(), ApprovalPolicy::Never).await;
 
     let (status, body) = call(&app, Method::GET, "/api/providers", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body[0]["id"], "fake");
-    assert_eq!(body[0]["api_key"], "");
+    assert_eq!(body[0]["id"], "deepseek");
+    assert_eq!(body[0]["apiKey"], "");
 
     let (status, body) = call(
         &app,
         Method::POST,
         "/api/providers",
         Some(serde_json::json!({
-            "id": "fake",
+            "id": "deepseek",
             "name": "Renamed",
             "api": "chat",
-            "base_url": "http://127.0.0.1:1",
-            "api_key": "",
+            "baseUrl": "http://127.0.0.1:1",
+            "apiKey": "sk-test",
             "enabled": true,
             "models": [{
-                "id": "fake-model",
-                "context_window": 128000,
-                "max_output_tokens": 8192,
-                "supports_tools": true,
+                "id": "deepseek-chat",
+                "contextWindow": 128000,
+                "maxOutputTokens": 8192,
                 "enabled": true
             }]
         })),
@@ -259,20 +247,20 @@ async fn provider_settings_round_trip_without_exposing_keys() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["name"], "Renamed");
-    assert_eq!(body["api_key"], "");
+    assert_eq!(body["apiKey"], "sk-test");
 
     let (status, body) = call(
         &app,
         Method::PUT,
         "/api/model-defaults",
         Some(serde_json::json!({
-            "default_model": { "provider": "fake", "model": "fake-model" },
-            "fast_model": null
+            "defaultModel": { "provider": "deepseek", "model": "deepseek-chat" },
+            "fastModel": null
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["default_model"]["model"], "fake-model");
+    assert_eq!(body["defaultModel"]["model"], "deepseek-chat");
 
     let (status, _) = call(&app, Method::GET, "/api/models", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -283,9 +271,9 @@ async fn server_info_reports_provider_without_secret() {
     let app = app(Vec::new(), ApprovalPolicy::Never).await;
     let (status, body) = call(&app, Method::GET, "/api/server", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["provider"], "fake");
-    assert_eq!(body["model"], "fake-model");
-    assert_eq!(body["api_key_configured"], true);
+    assert_eq!(body["provider"], "deepseek");
+    assert_eq!(body["model"], "deepseek-chat");
+    assert_eq!(body["api_key_configured"], false);
     assert!(body.get("api_key").is_none());
 }
 

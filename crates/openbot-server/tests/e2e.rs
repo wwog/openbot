@@ -128,6 +128,7 @@ async fn start(
         Some(bot_registry),
         None,
         None,
+        None,
     )
     .await
     .expect("compose");

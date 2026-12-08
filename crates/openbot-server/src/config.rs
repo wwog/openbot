@@ -79,48 +79,43 @@ pub enum ConfigError {
 }
 
 impl ServerConfig {
-    /// 从环境变量读取；`dotenvy` 由 main 先加载。
+    /// 读取 bootstrap env + config.json；`dotenvy` 由 main 先加载。
+    /// 模型配置不在这里读取：models.json 由组合根装配成运行时注册表。
     pub fn from_env() -> Result<Self, ConfigError> {
-        let bind_raw = env_or("OPENBOT_BIND", "127.0.0.1:8787");
+        let data_dir = PathBuf::from(env_or("OPENBOT_DATA_DIR", "./data"));
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|error| ConfigError::Invalid("OPENBOT_DATA_DIR", error.to_string()))?;
+        let config_path =
+            env_path("OPENBOT_CONFIG").unwrap_or_else(|| data_dir.join("config.json"));
+        let models_path =
+            env_path("OPENBOT_MODELS").unwrap_or_else(|| data_dir.join("models.json"));
+        let bootstrap_workspace = PathBuf::from(env_or("OPENBOT_WORKSPACE", "."));
+        let mut defaults = AppConfig::skeleton(data_dir.clone(), bootstrap_workspace.clone());
+        defaults.agent.system_prompt = crate::prompt::CODEX_DEFAULT_PROMPT.to_owned();
+        let store = ConfigStore::load_or_create(&config_path, defaults)
+            .map_err(|error| ConfigError::Invalid("OPENBOT_CONFIG", error.to_string()))?;
+        let app = store.get();
+
+        let bind_raw = env_or("OPENBOT_BIND", &app.bind);
         let bind = bind_raw
             .parse::<SocketAddr>()
             .map_err(|_| ConfigError::Invalid("OPENBOT_BIND", bind_raw))?;
-        let workspace = PathBuf::from(env_or("OPENBOT_WORKSPACE", "."));
+        let workspace = if env_path("OPENBOT_WORKSPACE").is_some() {
+            bootstrap_workspace
+        } else {
+            app.workspace.clone()
+        };
         let workspace = std::fs::canonicalize(&workspace)
             .map_err(|_| ConfigError::Workspace(workspace.display().to_string()))?;
         if !workspace.is_dir() {
             return Err(ConfigError::Workspace(workspace.display().to_string()));
         }
-        let data_dir = PathBuf::from(env_or("OPENBOT_DATA_DIR", "./data"));
-        let protocol_raw = env_or("OPENBOT_MODEL_PROTOCOL", "chat_completions");
-        let protocol = parse_protocol(&protocol_raw)
-            .ok_or(ConfigError::Invalid("OPENBOT_MODEL_PROTOCOL", protocol_raw))?;
-        let default_base = match protocol {
-            ModelProtocol::Messages => "https://api.deepseek.com/anthropic",
-            ModelProtocol::ChatCompletions | ModelProtocol::Responses => "https://api.deepseek.com",
-        };
-        let approval_raw = env_or("OPENBOT_APPROVAL", "on_risk");
-        let approval = parse_approval(&approval_raw)
-            .ok_or(ConfigError::Invalid("OPENBOT_APPROVAL", approval_raw))?;
-        let sandbox_raw = env_or("OPENBOT_SANDBOX", "workspace_write");
-        let sandbox = parse_sandbox(&sandbox_raw)
-            .ok_or(ConfigError::Invalid("OPENBOT_SANDBOX", sandbox_raw))?;
-        let network = parse_bool("OPENBOT_NETWORK", false)?;
-        let network_allow = parse_name_list(&env_or("OPENBOT_NETWORK_ALLOW", ""));
-        let writable_roots = parse_path_list(&env_or("OPENBOT_WRITABLE_ROOTS", ""));
-        let unreadable_globs = parse_name_list(&env_or("OPENBOT_UNREADABLE_GLOBS", ""));
-        let max_processes = env_u64("OPENBOT_MAX_PROCESSES", 0)?;
-        let max_memory_mb = env_u64("OPENBOT_MAX_MEMORY_MB", 0)?;
-        let cpu_seconds = env_u64("OPENBOT_CPU_SECONDS", 0)?;
-        let allowed_tools = env_or(
-            "OPENBOT_TOOLS",
-            "exec_command,write_stdin,apply_patch,update_plan,view_image,spawn_agent,send_input,wait_agent,close_agent,request_user_input,request_permissions",
-        )
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+
+        let approval = parse_approval(&app.agent.approval)
+            .ok_or_else(|| ConfigError::Invalid("agent.approval", app.agent.approval.clone()))?;
+        let sandbox = parse_sandbox(&app.security.sandbox).ok_or_else(|| {
+            ConfigError::Invalid("security.sandbox", app.security.sandbox.clone())
+        })?;
         let mcp_timeout_ms = env_u64("OPENBOT_MCP_TIMEOUT_MS", 10_000)?;
         if mcp_timeout_ms == 0 {
             return Err(ConfigError::Invalid(
@@ -128,47 +123,36 @@ impl ServerConfig {
                 "must be greater than zero".to_owned(),
             ));
         }
-        let a2a_rate_limit = env_u32("OPENBOT_A2A_RATE_LIMIT", 120)?;
-        let a2a_rate_window_ms = env_u64("OPENBOT_A2A_RATE_WINDOW_MS", 60_000)?;
-        if a2a_rate_limit > 0 && a2a_rate_window_ms == 0 {
-            return Err(ConfigError::Invalid(
-                "OPENBOT_A2A_RATE_WINDOW_MS",
-                "must be greater than zero when rate limiting is enabled".to_owned(),
-            ));
-        }
 
         Ok(Self {
             bind,
             data_dir,
             workspace,
-            agent_id: env_or("OPENBOT_AGENT_ID", "coder"),
-            agent_version: env_u32("OPENBOT_AGENT_VERSION", 1)?,
-            model_provider: env_or("OPENBOT_MODEL_PROVIDER", "deepseek"),
-            model: env_or("OPENBOT_MODEL", "deepseek-chat"),
-            protocol,
-            base_url: env_or("OPENBOT_API_BASE", default_base),
-            api_key_env: env_or("OPENBOT_API_KEY_ENV", "DEEPSEEK_API_KEY"),
-            system_prompt: env_or("OPENBOT_SYSTEM_PROMPT", crate::prompt::CODEX_DEFAULT_PROMPT),
-            allowed_tools,
-            mcp_servers: parse_mcp_servers_env()?,
+            config_path,
+            models_path,
+            agent_id: app.agent.id,
+            agent_version: app.agent.version,
+            system_prompt: app.agent.system_prompt,
+            allowed_tools: app.agent.tools,
+            mcp_servers: app.mcp.into_iter().map(McpServerRef::from).collect(),
             mcp_timeout_ms,
-            skill_roots: parse_skill_roots(&env_or("OPENBOT_SKILLS_DIR", "")),
-            code_mode: parse_bool("OPENBOT_CODE_MODE", false)?,
-            code_mode_tools: parse_name_list(&env_or("OPENBOT_CODE_MODE_TOOLS", "")),
+            skill_roots: app.skills.roots,
+            code_mode: app.code_mode.enabled,
+            code_mode_tools: app.code_mode.tools,
             approval,
             sandbox,
-            network,
-            network_allow,
-            writable_roots,
-            unreadable_globs,
-            max_processes,
-            max_memory_mb,
-            cpu_seconds,
-            max_steps: env_u32("OPENBOT_MAX_STEPS", 50)?,
-            max_tool_calls: env_u32("OPENBOT_MAX_TOOL_CALLS", 100)?,
-            max_spawn_depth: env_u32("OPENBOT_MAX_SPAWN_DEPTH", 1)?,
-            max_output_tokens: env_u32("OPENBOT_MAX_TOKENS", 8_192)?,
-            turn_timeout_ms: env_u64("OPENBOT_TURN_TIMEOUT_MS", 30 * 60 * 1000)?,
+            network: app.security.network,
+            network_allow: app.security.network_allow,
+            writable_roots: app.security.writable_roots,
+            unreadable_globs: app.security.unreadable_globs,
+            max_processes: app.security.max_processes,
+            max_memory_mb: app.security.max_memory_mb,
+            cpu_seconds: app.security.cpu_seconds,
+            max_steps: app.limits.max_steps,
+            max_tool_calls: app.limits.max_tool_calls,
+            max_spawn_depth: app.limits.max_spawn_depth,
+            max_output_tokens: app.limits.max_output_tokens,
+            turn_timeout_ms: app.limits.turn_timeout_ms,
             approval_timeout_ms: env_u64("OPENBOT_APPROVAL_TIMEOUT_MS", 5 * 60 * 1000)?,
             drain_timeout_ms: env_u64("OPENBOT_DRAIN_TIMEOUT_MS", 5_000)?,
             mock_mode: env_or("OPENBOT_MOCK_MODE", "echo"),
@@ -178,8 +162,8 @@ impl ServerConfig {
             a2a_token: std::env::var("OPENBOT_A2A_TOKEN")
                 .ok()
                 .filter(|token| !token.trim().is_empty()),
-            a2a_rate_limit,
-            a2a_rate_window_ms,
+            a2a_rate_limit: app.a2a.rate_limit,
+            a2a_rate_window_ms: app.a2a.rate_window_ms,
             node_id: env_or("OPENBOT_NODE_ID", "local"),
             remote_listen: std::env::var("OPENBOT_REMOTE_LISTEN")
                 .ok()
@@ -193,14 +177,15 @@ fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-/// `OPENBOT_MCP_SERVERS`：JSON 数组；空值表示禁用 MCP。
-fn parse_mcp_servers_env() -> Result<Vec<McpServerRef>, ConfigError> {
-    let Ok(raw) = std::env::var("OPENBOT_MCP_SERVERS") else {
-        return Ok(Vec::new());
-    };
-    parse_mcp_servers(&raw).map_err(|error| ConfigError::Invalid("OPENBOT_MCP_SERVERS", error))
+/// 空值视为未设置，避免 `OPENBOT_CONFIG=` 把路径变成当前目录。
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
+/// 仅测试配置解析使用；生产 MCP 配置来自 config.json。
+#[cfg(test)]
 fn parse_mcp_servers(raw: &str) -> Result<Vec<McpServerRef>, String> {
     if raw.trim().is_empty() {
         return Ok(Vec::new());
@@ -209,6 +194,7 @@ fn parse_mcp_servers(raw: &str) -> Result<Vec<McpServerRef>, String> {
 }
 
 /// 逗号分隔；空项忽略，顺序即 root 优先级。
+#[cfg(test)]
 fn parse_skill_roots(raw: &str) -> Vec<PathBuf> {
     raw.split(',')
         .map(str::trim)
@@ -217,6 +203,7 @@ fn parse_skill_roots(raw: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
 fn parse_name_list(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
@@ -225,6 +212,7 @@ fn parse_name_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn parse_bool(name: &'static str, default: bool) -> Result<bool, ConfigError> {
     match std::env::var(name) {
         Err(_) => Ok(default),
@@ -237,6 +225,7 @@ fn parse_bool(name: &'static str, default: bool) -> Result<bool, ConfigError> {
     }
 }
 
+#[cfg(test)]
 fn env_u32(name: &'static str, default: u32) -> Result<u32, ConfigError> {
     match std::env::var(name) {
         Err(_) => Ok(default),
@@ -252,15 +241,6 @@ fn env_u64(name: &'static str, default: u64) -> Result<u64, ConfigError> {
         Ok(raw) => raw
             .parse::<u64>()
             .map_err(|_| ConfigError::Invalid(name, raw)),
-    }
-}
-
-fn parse_protocol(raw: &str) -> Option<ModelProtocol> {
-    match raw.to_ascii_lowercase().as_str() {
-        "chat_completions" | "chat" | "openai-chat" => Some(ModelProtocol::ChatCompletions),
-        "responses" | "openai-responses" => Some(ModelProtocol::Responses),
-        "messages" | "anthropic" => Some(ModelProtocol::Messages),
-        _ => None,
     }
 }
 
@@ -284,6 +264,7 @@ fn parse_sandbox(raw: &str) -> Option<SandboxMode> {
     }
 }
 
+#[cfg(test)]
 fn parse_path_list(raw: &str) -> Vec<PathBuf> {
     raw.split(',')
         .map(str::trim)

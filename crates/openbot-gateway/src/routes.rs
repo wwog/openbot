@@ -71,14 +71,8 @@ pub fn router(state: GatewayState) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/api/server", get(server_info))
-        .route(
-            "/api/providers",
-            get(list_providers).post(upsert_provider),
-        )
-        .route(
-            "/api/providers/discover",
-            post(discover_models),
-        )
+        .route("/api/providers", get(list_providers).post(upsert_provider))
+        .route("/api/providers/discover", post(discover_models))
         .route("/api/providers/test", post(test_model))
         .route("/api/providers/{provider_id}", delete(delete_provider))
         .route(
@@ -557,12 +551,18 @@ async fn set_session_model(
             "从模型列表重新选择",
         ));
     }
+    let model = ModelRef::new(body.provider, body.model);
+    if let Some(models) = &state.models
+        && !models.has_model(&model)
+    {
+        return Err(ApiError::bad_request(
+            "模型不在已启用的供应商中",
+            "刷新模型列表后重新选择",
+        ));
+    }
     let reply = state
         .supervisor
-        .ask(SetSessionModel {
-            session_id,
-            model: ModelRef::new(body.provider, body.model),
-        })
+        .ask(SetSessionModel { session_id, model })
         .await
         .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
     reply.result.map(Json).map_err(map_supervisor)

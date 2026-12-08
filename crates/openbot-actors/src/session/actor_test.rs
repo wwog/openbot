@@ -11,10 +11,109 @@ use openbot_store::{MemorySessionLog, SessionLog};
 use openbot_testkit::fake_model::{FakeExchange, response_with_text, response_with_tool_calls};
 
 use crate::session::{
-    CancelRequest, EnqueueTurn, ResolveRequest, SessionConfig, WorkerConfig, recover,
+    CancelRequest, EnqueueRejected, EnqueueTurn, RecoveredSession, ResolveRequest, SessionConfig,
+    SessionState, SetSessionModel, WorkerConfig, recover,
 };
 
 use crate::session::test_support::*;
+
+#[tokio::test]
+async fn session_model_switch_applies_to_next_turn_and_writes_event() {
+    let harness = harness(
+        vec![FakeExchange::completed(response_with_text("hello"))],
+        ApprovalPolicy::Never,
+        fast_config(),
+    )
+    .await;
+    let mut rx = harness.bus.subscribe();
+    let reply = harness
+        .actor
+        .ask(SetSessionModel {
+            model: openbot_core::ModelRef::new("fake", "fake-model"),
+        })
+        .await
+        .expect("reply");
+    assert_eq!(
+        reply.result.expect("valid model"),
+        openbot_core::ModelRef::new("fake", "fake-model")
+    );
+
+    send(&harness, "hello").await;
+    let events = collect_until(&mut rx, &harness.session_id, is_terminal).await;
+    let started = events
+        .iter()
+        .find(|event| event.kind == EventKind::TurnStarted)
+        .expect("turn started");
+    let EventPayload::TurnStarted {
+        provider, model, ..
+    } = &started.payload
+    else {
+        panic!("expected turn started");
+    };
+    assert_eq!(provider.as_deref(), Some("fake"));
+    assert_eq!(model, "fake-model");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::SessionModelChanged),
+        "switch must be durable"
+    );
+    assert_eq!(
+        snapshot(&harness).await.model,
+        Some(openbot_core::ModelRef::new("fake", "fake-model"))
+    );
+}
+
+#[tokio::test]
+async fn stale_recovered_model_falls_back_to_agent_default() {
+    let mut state = SessionState::new(Vec::new(), 0, SessionStatus::Idle);
+    state.model = Some(openbot_core::ModelRef::new("gone", "gone"));
+    let harness = harness_with(
+        openbot_core::SessionId::generate(),
+        Arc::new(MemorySessionLog::new()),
+        vec![FakeExchange::completed(response_with_text("hello"))],
+        ApprovalPolicy::Never,
+        fast_config(),
+        Some(RecoveredSession {
+            state,
+            interrupted: Vec::new(),
+        }),
+    )
+    .await;
+    let mut rx = harness.bus.subscribe();
+    send(&harness, "hello").await;
+    let events = collect_until(&mut rx, &harness.session_id, is_terminal).await;
+    let started = events
+        .iter()
+        .find(|event| event.kind == EventKind::TurnStarted)
+        .expect("turn started");
+    let EventPayload::TurnStarted {
+        provider, model, ..
+    } = &started.payload
+    else {
+        panic!("expected turn started");
+    };
+    assert_eq!(provider.as_deref(), Some("fake"));
+    assert_eq!(model, "fake-model");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::SessionModelChanged),
+        "fallback must be durable"
+    );
+}
+
+#[tokio::test]
+async fn enqueue_rejects_unknown_per_turn_model() {
+    let harness = harness(Vec::new(), ApprovalPolicy::Never, fast_config()).await;
+    let mut turn = EnqueueTurn::text("hello", ClientMsgId::generate());
+    turn.model = Some(openbot_core::ModelRef::new("gone", "gone"));
+    let reply = harness.actor.ask(turn).await.expect("reply");
+    assert!(matches!(
+        reply.result,
+        Err(EnqueueRejected::ModelUnavailable(model)) if model == "gone/gone"
+    ));
+}
 
 #[tokio::test]
 async fn text_turn_completes_and_persists_contiguous_events() {

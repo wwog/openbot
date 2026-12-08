@@ -5,9 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use openbot_core::ModelRef;
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +42,7 @@ pub async fn upsert_provider(
     State(state): State<GatewayState>,
     Json(draft): Json<ProviderDraft>,
 ) -> Result<Json<ProviderView>, ApiError> {
-    models(&state)?
-        .upsert(draft)
-        .map(Json)
-        .map_err(bad_request)
+    models(&state)?.upsert(draft).map(Json).map_err(bad_request)
 }
 
 pub async fn delete_provider(
@@ -154,8 +151,10 @@ pub async fn test_model(
     Json(request): Json<TestRequest>,
 ) -> Result<Json<TestResponse>, ApiError> {
     let registry = models(&state)?;
-    let Some(key) = registry.key_for(request.draft.id.as_deref(), request.draft.api_key.as_deref())
-    else {
+    let Some(key) = registry.key_for(
+        request.draft.id.as_deref(),
+        request.draft.api_key.as_deref(),
+    ) else {
         return Ok(Json(TestResponse {
             ok: false,
             error: Some("缺少 API Key".to_owned()),
@@ -266,11 +265,7 @@ async fn probe_model(
     Err(last_error)
 }
 
-fn authorized(
-    request: reqwest::RequestBuilder,
-    api: &str,
-    key: &str,
-) -> reqwest::RequestBuilder {
+fn authorized(request: reqwest::RequestBuilder, api: &str, key: &str) -> reqwest::RequestBuilder {
     if api == "anthropic" {
         request
             .header("x-api-key", key)

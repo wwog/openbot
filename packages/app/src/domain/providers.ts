@@ -19,18 +19,9 @@ export type ModelDefaultsView = {
 
 export function mapProviderModel(model: ProviderModelWire): ProviderModelView {
   return {
-    id: model.id,
-    contextWindow: model.context_window,
-    maxOutputTokens: model.max_output_tokens,
-    supportsTools: model.supports_tools,
-    supportsReasoning: model.supports_reasoning,
-    supportsVision: model.supports_vision,
-    supportsVideo: model.supports_video,
-    supportsPdf: model.supports_pdf,
-    supportsStructuredOutput: model.supports_structured_output,
-    supportsWebSearch: model.supports_web_search,
-    supportsSystemMessages: model.supports_system_messages,
-    reasoningLevels: model.reasoning_levels,
+    ...defaultModelView(model.id),
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.maxOutputTokens,
     enabled: model.enabled,
   };
 }
@@ -38,18 +29,8 @@ export function mapProviderModel(model: ProviderModelWire): ProviderModelView {
 export function providerModelToWire(model: ProviderModelView): ProviderModelWire {
   return {
     id: model.id.trim(),
-    context_window: model.contextWindow,
-    max_output_tokens: model.maxOutputTokens,
-    supports_tools: model.supportsTools,
-    supports_reasoning:
-      model.supportsReasoning || model.reasoningLevels.length > 0,
-    supports_vision: model.supportsVision,
-    supports_video: model.supportsVideo,
-    supports_pdf: model.supportsPdf,
-    supports_structured_output: model.supportsStructuredOutput,
-    supports_web_search: model.supportsWebSearch,
-    supports_system_messages: model.supportsSystemMessages,
-    reasoning_levels: model.reasoningLevels,
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.maxOutputTokens,
     enabled: model.enabled,
   };
 }
@@ -59,8 +40,8 @@ export function mapProvider(provider: ProviderWire): ProviderView {
     id: provider.id,
     name: provider.name,
     api: provider.api,
-    baseUrl: provider.base_url,
-    apiKey: '',
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
     enabled: provider.enabled,
     models: provider.models.map(mapProviderModel),
   };
@@ -71,8 +52,8 @@ export function draftToWire(draft: ProviderDraftView): ProviderDraftWire {
     id: draft.id ?? null,
     name: draft.name.trim(),
     api: draft.api,
-    base_url: draft.baseUrl.trim(),
-    api_key: draft.apiKey ?? '',
+    baseUrl: draft.baseUrl.trim(),
+    apiKey: draft.apiKey ?? '',
     enabled: draft.enabled,
     models: draft.models.map(providerModelToWire),
   };
@@ -84,7 +65,7 @@ export function providerToDraft(provider: ProviderView): ProviderDraftView {
     name: provider.name,
     api: provider.api,
     baseUrl: provider.baseUrl,
-    apiKey: '',
+    apiKey: provider.apiKey,
     enabled: provider.enabled,
     models: provider.models,
   };
@@ -110,8 +91,8 @@ export function toModelRef(
 
 export function mapDefaults(defaults: ModelDefaultsWire): ModelDefaultsView {
   return {
-    defaultModel: toModelValue(defaults.default_model),
-    fastModel: toModelValue(defaults.fast_model),
+    defaultModel: toModelValue(defaults.defaultModel),
+    fastModel: toModelValue(defaults.fastModel),
   };
 }
 
@@ -119,8 +100,8 @@ export function defaultsToWire(
   defaults: ModelDefaultsView,
 ): ModelDefaultsWire {
   return {
-    default_model: toModelRef(defaults.defaultModel),
-    fast_model: toModelRef(defaults.fastModel),
+    defaultModel: toModelRef(defaults.defaultModel),
+    fastModel: toModelRef(defaults.fastModel),
   };
 }
 

@@ -1,5 +1,5 @@
 //! 离线/进程测试用模型：echo 固定回复，hang 等待取消。
-//! 只在 `OPENBOT_MODEL_PROVIDER=mock` 时启用；不触网、不需要 key。
+//! 只在 models.json 选择 provider id `mock` 时启用；不触网、不需要 key。
 //! 不模拟工具调用或 reasoning。
 
 use std::sync::Arc;

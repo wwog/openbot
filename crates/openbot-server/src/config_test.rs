@@ -1,19 +1,6 @@
 use super::*;
 
 #[test]
-fn protocol_aliases_are_accepted() {
-    assert_eq!(
-        parse_protocol("chat_completions"),
-        Some(ModelProtocol::ChatCompletions)
-    );
-    assert_eq!(parse_protocol("Chat"), Some(ModelProtocol::ChatCompletions));
-    assert_eq!(parse_protocol("messages"), Some(ModelProtocol::Messages));
-    assert_eq!(parse_protocol("anthropic"), Some(ModelProtocol::Messages));
-    assert_eq!(parse_protocol("responses"), Some(ModelProtocol::Responses));
-    assert_eq!(parse_protocol("grpc"), None);
-}
-
-#[test]
 fn approval_aliases_are_accepted() {
     assert_eq!(parse_approval("never"), Some(ApprovalPolicy::Never));
     assert_eq!(parse_approval("on_risk"), Some(ApprovalPolicy::OnRisk));

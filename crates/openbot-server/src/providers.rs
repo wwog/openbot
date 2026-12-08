@@ -1,20 +1,19 @@
-//! 组合根：从 ServerConfig 构造 AgentSpec、provider 和内置工具。
-//! 密钥只从 env 读取一次，不进入 AgentSpec/事件/日志。
+//! 组合根：从 ServerConfig 构造 AgentSpec、provider 解析器和内置工具。
+//! 模型/密钥来自 models.json；这里只做能力校验，不读密钥 env。
 //! 启动时校验工具白名单，未知工具 fail fast。
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use openbot_actors::agent::StaticProviderResolver;
-use openbot_gateway::settings_store::SelectedModel;
+use openbot_actors::agent::ProviderResolver;
 use openbot_core::{
     AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotLevel, BotProfile, BotScope, BotSpec,
     BotVisibility, CodeModePolicy, DiscoveryCard, McpServerRef, ModelRef, PromptPlan,
     SecurityProfile, SessionTemplate, SkillPolicy, ToolPolicy,
 };
+use openbot_gateway::models_config::ModelRegistry;
 use openbot_js::{CodeMode, CodeModeConfig, EXEC_TOOL_NAME, ToolRegistryBridge, exec_tool};
-use openbot_model::{ModelConfig, ModelProvider};
-use openbot_model_grok::GrokModel;
+use openbot_model::ModelProvider;
 use openbot_skills::SkillIndex;
 use openbot_tools::{ShellTool, ToolRegistry, register_codex_tools};
 
@@ -25,78 +24,52 @@ use crate::mock_provider::{MockMode, mock_provider};
 /// provider/agent 构造错误；不包含密钥值。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
-    #[error("environment variable {0} is not set")]
-    MissingKey(String),
-    #[error("failed to build model provider: {0}")]
-    Model(String),
     #[error("invalid agent spec: {0}")]
     InvalidAgentSpec(String),
     #[error("tool {0} is not registered")]
     UnknownTool(String),
-    #[error("skills are configured but `load_skill` is not enabled in OPENBOT_TOOLS")]
+    #[error("skills are configured but `load_skill` is not enabled in agent.tools")]
     SkillToolNotAllowed,
-    #[error("code mode is enabled but `exec` is not enabled in OPENBOT_TOOLS")]
+    #[error("code mode is enabled but `exec` is not enabled in agent.tools")]
     CodeModeToolNotAllowed,
     #[error("code mode tool {0} is not registered")]
     UnknownCodeModeTool(String),
-    #[error("code mode tool {0} is not enabled in OPENBOT_TOOLS")]
+    #[error("code mode tool {0} is not enabled in agent.tools")]
     CodeModeNestedToolNotAllowed(String),
     #[error("failed to register tool: {0}")]
     ToolRegistration(String),
 }
 
-/// provider 构造结果。
-pub struct BuiltProvider {
-    pub model: ModelRef,
-    pub provider: Arc<dyn ModelProvider>,
+/// 组合根 provider 解析：models.json 注册表 + 内置 mock。
+/// mock 不写入 models.json 也能被 `mock/*` 引用，测试和离线演示共用同一入口。
+pub struct AppProviderResolver {
+    registry: Arc<ModelRegistry>,
+    mock: Arc<dyn ModelProvider>,
 }
 
-/// 构造单个模型 provider；`selected` 是设置文件里的默认模型，优先于 env。
-pub fn build_provider(
-    config: &ServerConfig,
-    selected: Option<&SelectedModel>,
-) -> Result<BuiltProvider, ProviderError> {
-    let (protocol, base_url, api_key, model_name, provider_id) = match selected {
-        Some(selected) => (
-            protocol_from_api(&selected.api),
-            selected.base_url.clone(),
-            selected.api_key.clone(),
-            selected.model.clone(),
-            selected.provider.clone(),
-        ),
-        None => {
-            let api_key = std::env::var(&config.api_key_env)
-                .map_err(|_| ProviderError::MissingKey(config.api_key_env.clone()))?;
-            (
-                config.protocol,
-                config.base_url.clone(),
-                api_key,
-                config.model.clone(),
-                config.model_provider.clone(),
-            )
+impl AppProviderResolver {
+    #[must_use]
+    pub fn new(registry: Arc<ModelRegistry>, mock_mode: &str) -> Self {
+        Self {
+            registry,
+            mock: mock_provider(MockMode::parse(mock_mode)),
         }
-    };
-    if api_key.trim().is_empty() {
-        return Err(ProviderError::MissingKey(config.api_key_env.clone()));
     }
-    let mut model_config = ModelConfig::new(protocol, base_url, api_key, model_name.clone());
-    model_config.max_tokens = Some(config.max_output_tokens);
-    model_config.context_window = 128_000;
-    model_config.idle_timeout = Duration::from_secs(60);
-    model_config.total_timeout = Duration::from_millis(config.turn_timeout_ms.max(1_000));
-    let provider =
-        GrokModel::new(model_config).map_err(|error| ProviderError::Model(error.to_string()))?;
-    Ok(BuiltProvider {
-        model: ModelRef::new(provider_id, model_name),
-        provider: Arc::new(provider),
-    })
 }
 
-fn protocol_from_api(api: &str) -> openbot_model::ModelProtocol {
-    match api {
-        "responses" => openbot_model::ModelProtocol::Responses,
-        "anthropic" => openbot_model::ModelProtocol::Messages,
-        _ => openbot_model::ModelProtocol::ChatCompletions,
+impl ProviderResolver for AppProviderResolver {
+    fn resolve(
+        &self,
+        model: &ModelRef,
+    ) -> Result<Arc<dyn ModelProvider>, openbot_actors::agent::AgentError> {
+        if model.provider == "mock" {
+            return Ok(self.mock.clone());
+        }
+        self.registry.resolve(model)
+    }
+
+    fn default_model(&self) -> Option<ModelRef> {
+        self.registry.default_model()
     }
 }
 
@@ -111,7 +84,7 @@ pub struct BuiltTools {
 fn builtin_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     register_codex_tools(&mut registry).expect("codex default tool names are unique");
-    // 旧配置仍可能写 `OPENBOT_TOOLS=shell,...`；不默认暴露，但保持可解析。
+    // 旧配置仍可能在 agent.tools 写 `shell`；不默认暴露，但保持可解析。
     registry
         .register(Arc::new(ShellTool::new()))
         .expect("shell tool name is unique");
@@ -205,11 +178,7 @@ pub async fn build_tools_with(
 
 /// 构造默认 BotSpec；与 Agent 共用模型端点，路由只调用 emit_decision。
 #[must_use]
-pub fn build_bot_spec(
-    config: &ServerConfig,
-    agent: AgentRef,
-    selected: Option<&SelectedModel>,
-) -> BotSpec {
+pub fn build_bot_spec(config: &ServerConfig, agent: AgentRef, model: &ModelRef) -> BotSpec {
     let bot_id = std::env::var("OPENBOT_BOT_ID").unwrap_or_else(|_| "router".to_owned());
     let prompt = std::env::var("OPENBOT_BOT_PROMPT").unwrap_or_else(|_| {
         "你是 OpenBot 的前台路由器。只通过 emit_decision 工具做决定；不要执行工具，也不要伪造会话结果。"
@@ -218,7 +187,7 @@ pub fn build_bot_spec(
     BotSpec::new(
         BotId::from_string(bot_id),
         1,
-        model_ref(config, selected),
+        model.clone(),
         PromptPlan {
             system: vec![prompt],
             project_instructions: None,
@@ -257,42 +226,12 @@ pub fn build_default_bot_profile(config: &ServerConfig, agent: AgentRef) -> BotP
     )
 }
 
-/// 构造 AgentSpec 并注册 provider；设置文件中的默认模型优先。
-pub fn build_agent(
-    config: &ServerConfig,
-    selected: Option<&SelectedModel>,
-) -> Result<(AgentSpec, StaticProviderResolver), ProviderError> {
-    let model = model_ref(config, selected);
-    let mut resolver = StaticProviderResolver::new();
-    let use_mock = selected.map_or(config.model_provider == "mock", |selected| {
-        selected.provider == "mock"
-    });
-    if use_mock {
-        resolver.register(
-            model.provider.clone(),
-            model.model.clone(),
-            mock_provider(MockMode::parse(&config.mock_mode)),
-        );
-    } else {
-        let built = build_provider(config, selected)?;
-        resolver.register(
-            built.model.provider.clone(),
-            built.model.model.clone(),
-            built.provider,
-        );
-    }
+/// 构造 AgentSpec；模型来自 models.json 的有效默认值。
+pub fn build_agent(config: &ServerConfig, model: ModelRef) -> Result<AgentSpec, ProviderError> {
     let spec = agent_spec(config, model);
     spec.validate()
         .map_err(|error| ProviderError::InvalidAgentSpec(error.to_string()))?;
-    Ok((spec, resolver))
-}
-
-fn model_ref(config: &ServerConfig, selected: Option<&SelectedModel>) -> ModelRef {
-    match selected {
-        Some(selected) => ModelRef::new(selected.provider.clone(), selected.model.clone()),
-        None if config.model_provider == "mock" => ModelRef::new("mock", "mock-model"),
-        None => ModelRef::new(config.model_provider.clone(), config.model.clone()),
-    }
+    Ok(spec)
 }
 
 /// 纯函数构造规范；测试可复用。

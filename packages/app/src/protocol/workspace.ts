@@ -28,6 +28,8 @@ export interface SessionInfoWire {
   session_id: string;
   agent: AgentRefWire;
   status: SessionStatusWire;
+  /** 会话级模型；缺省表示旧会话跟随 Agent 默认。 */
+  model?: ModelRefWire | null;
   cwd: string;
   created_at_ms: number;
   name?: string;
@@ -68,20 +70,11 @@ export interface ServerInfoWire {
   agent: string;
 }
 
-/** 供应商下的模型能力；字段与 Rust 侧 snake_case 一致。 */
+/** 供应商下的模型能力；字段与 Rust 侧 camelCase 一致。 */
 export interface ProviderModelWire {
   id: string;
-  context_window: number;
-  max_output_tokens: number;
-  supports_tools: boolean;
-  supports_reasoning: boolean;
-  supports_vision: boolean;
-  supports_video: boolean;
-  supports_pdf: boolean;
-  supports_structured_output: boolean;
-  supports_web_search: boolean;
-  supports_system_messages: boolean;
-  reasoning_levels: string[];
+  contextWindow: number;
+  maxOutputTokens: number;
   enabled: boolean;
 }
 
@@ -89,10 +82,8 @@ export interface ProviderWire {
   id: string;
   name: string;
   api: 'chat' | 'responses' | 'anthropic';
-  base_url: string;
-  /** 永远为空字符串：服务端不回传密钥。 */
-  api_key: string;
-  api_key_configured: boolean;
+  baseUrl: string;
+  apiKey: string;
   enabled: boolean;
   models: ProviderModelWire[];
 }
@@ -101,8 +92,8 @@ export interface ProviderDraftWire {
   id?: string | null;
   name: string;
   api: 'chat' | 'responses' | 'anthropic';
-  base_url: string;
-  api_key: string;
+  baseUrl: string;
+  apiKey?: string | null;
   enabled: boolean;
   models: ProviderModelWire[];
 }
@@ -113,8 +104,8 @@ export interface ModelRefWire {
 }
 
 export interface ModelDefaultsWire {
-  default_model: ModelRefWire | null;
-  fast_model: ModelRefWire | null;
+  defaultModel: ModelRefWire | null;
+  fastModel: ModelRefWire | null;
 }
 
 export interface ModelChoiceWire {
@@ -270,7 +261,16 @@ export interface WorkspaceClient {
   renameSession(sessionId: string, name: string): Promise<SessionInfoWire>;
   createProject(name: string, rootPath?: string): Promise<ProjectRecordWire>;
   deleteProject(projectId: string): Promise<void>;
-  sendMessage(sessionId: string, text: string, clientMsgId: string): Promise<void>;
+  sendMessage(
+    sessionId: string,
+    text: string,
+    clientMsgId: string,
+    model?: ModelRefWire | null,
+  ): Promise<void>;
+  /** 切换会话模型；只影响之后启动的 turn。 */
+  setSessionModel(sessionId: string, model: ModelRefWire): Promise<ModelRefWire>;
+  getConfig(): Promise<import('./models').AppConfigWire>;
+  saveConfig(config: import('./models').AppConfigWire): Promise<import('./models').AppConfigWire>;
   cancel(sessionId: string): Promise<void>;
   resolveApproval(
     sessionId: string,
@@ -426,12 +426,29 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
       await request<void>(`/api/projects/${projectId}`, { method: 'DELETE' });
     },
 
-    async sendMessage(sessionId, text, clientMsgId) {
+    async sendMessage(sessionId, text, clientMsgId, model) {
       await request<unknown>(`/api/sessions/${sessionId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ text, client_msg_id: clientMsgId }),
+        body: JSON.stringify({
+          text,
+          client_msg_id: clientMsgId,
+          ...(model ? { model } : {}),
+        }),
       });
     },
+
+    setSessionModel: (sessionId, model) =>
+      request<ModelRefWire>(`/api/sessions/${sessionId}/model`, {
+        method: 'PUT',
+        body: JSON.stringify(model),
+      }),
+
+    getConfig: () => request<import('./models').AppConfigWire>('/api/config'),
+    saveConfig: (config) =>
+      request<import('./models').AppConfigWire>('/api/config', {
+        method: 'PUT',
+        body: JSON.stringify(config),
+      }),
 
     async cancel(sessionId) {
       await request<unknown>(`/api/sessions/${sessionId}/cancel`, {
