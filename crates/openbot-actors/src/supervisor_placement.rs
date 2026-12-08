@@ -61,7 +61,11 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
                 result: Err(SupervisorError::Draining),
             });
         }
-        if let Some(client_key) = &msg.spec.client_key
+        let mut spec = msg.spec;
+        if spec.model.is_none() {
+            spec.model = self.deps.providers.default_model();
+        }
+        if let Some(client_key) = &spec.client_key
             && let Some(session_id) = self.client_keys.get(client_key).cloned()
         {
             return match self.infos.get(&session_id).cloned() {
@@ -79,7 +83,7 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
             });
         };
 
-        let key = match &msg.spec.client_key {
+        let key = match &spec.client_key {
             Some(client_key) => format!("remote:{}:{client_key}", msg.node),
             None => format!("remote:{}:{}", msg.node, SessionId::generate()),
         };
@@ -103,7 +107,6 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
         }
 
         let actor = ctx.actor_ref().clone();
-        let spec = msg.spec;
         let node = msg.node;
         let clock = self.deps.clock.clone();
         let client_key = spec.client_key.clone();
@@ -118,6 +121,7 @@ impl Message<EnsureSessionOnNode> for SupervisorActor {
                         session_id,
                         agent: spec.agent.clone(),
                         status: SessionStatus::Idle,
+                        model: spec.model.clone(),
                         cwd: spec.cwd.clone(),
                         created_at_ms: clock.now_ms(),
                         name: spec.name.clone(),

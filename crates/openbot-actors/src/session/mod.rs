@@ -28,7 +28,8 @@ pub use handle::{SessionHandle, SessionHandleError};
 pub use messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
     DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,
-    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
+    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot,
+    SetSessionModel, SetSessionModelReply, TurnInfo,
 };
 pub use recovery::{RecoveredSession, recover};
 pub use state::{ActiveTurn, QueuedTurn, SessionState};

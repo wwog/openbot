@@ -14,15 +14,17 @@ export interface DispatchPanelProps {
 }
 
 export function DispatchPanel(props: DispatchPanelProps) {
+  const { locale } = Codroid.useI18n();
+  const en = locale === 'en';
   return (
-    <aside className="ob-panel" aria-label="会话面板">
+    <aside className="ob-panel" aria-label={en ? 'Session panel' : '会话面板'}>
       <header className="ob-panelHead">
-        <span className="ob-panelTitle">会话</span>
+        <span className="ob-panelTitle">{en ? 'Sessions' : '会话'}</span>
         <button
           type="button"
           className="ob-iconButton"
-          aria-label="收起会话面板"
-          title="收起"
+          aria-label={en ? 'Collapse session panel' : '收起会话面板'}
+          title={en ? 'Collapse' : '收起'}
           onClick={props.onClose}
         >
           <Codroid.ChevronsRightIcon size={16} />
@@ -43,15 +45,19 @@ export function DispatchPanel(props: DispatchPanelProps) {
                 onSelect={() => props.onOpen(task)}
               />
               <Codroid.Button tone="primary" onClick={() => props.onOpen(task)}>
-                打开会话
+                {en ? 'Open session' : '打开会话'}
               </Codroid.Button>
             </div>
           ))
         ) : (
           <Codroid.EmptyState
             compact
-            title="还没有会话"
-            description="从项目页或左侧会话列表开始一个任务。"
+            title={en ? 'No sessions yet' : '还没有会话'}
+            description={
+              en
+                ? 'Start a task from a project page or the sidebar session list.'
+                : '从项目页或左侧会话列表开始一个任务。'
+            }
           />
         )}
       </div>

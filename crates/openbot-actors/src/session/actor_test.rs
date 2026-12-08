@@ -330,6 +330,7 @@ async fn recovery_marks_active_turn_interrupted_and_keeps_history() {
                 epoch: 1,
                 agent_version: 1,
                 model: "fake-model".to_owned(),
+                provider: Some("fake".to_owned()),
             },
         ),
     ];

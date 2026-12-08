@@ -507,6 +507,10 @@ pub enum SessionOwner {
 pub struct SessionSpec {
     pub agent: AgentRef,
     pub cwd: PathBuf,
+    /// 会话级模型覆盖；None 表示跟随 AgentSpec.model。
+    /// 新会话在创建时显式写入当时的默认模型，避免后续默认切换改变存量会话。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
     pub metadata: BTreeMap<String, String>,
     /// 网关幂等键：同一 key 重复 EnsureSession 返回同一 session。
     pub client_key: Option<String>,
@@ -527,12 +531,19 @@ impl SessionSpec {
         Self {
             agent,
             cwd,
+            model: None,
             metadata: BTreeMap::new(),
             client_key: None,
             owner: SessionOwner::User,
             name: None,
             project_id: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_model(mut self, model: ModelRef) -> Self {
+        self.model = Some(model);
+        self
     }
 
     #[must_use]

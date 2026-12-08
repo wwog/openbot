@@ -9,8 +9,11 @@ import {
   type AgentSessionView,
 } from '@openbot/ui';
 import { useServerConfig } from './hooks/useServerConfig';
+import { useModelSettings } from './hooks/useModelSettings';
 import { useServerInfo } from './hooks/useServerInfo';
+import { useBotThread } from './hooks/useBotThread';
 import { useSessionStream } from './hooks/useSessionStream';
+import { useUiPreferences } from './hooks/useUiPreferences';
 import { useWorkspace } from './hooks/useWorkspace';
 import { useWorkspaceClient } from './hooks/useWorkspaceClient';
 import {
@@ -20,18 +23,12 @@ import {
   toSessionView,
   toTaskView,
 } from './domain/viewModels';
-import { ChatPage } from './views/ChatPage';
+import { BotMessageView } from './views/BotMessageView';
 import { DispatchPanel } from './views/DispatchPanel';
-import { HomePage } from './views/HomePage';
+import { ProjectPage } from './views/ProjectPage';
+import { SessionMessageView } from './views/SessionMessageView';
 import { SettingsPage, type SettingsSection } from './views/SettingsPage';
 import { WorkspaceSidebar, type WorkspaceTab } from './views/WorkspaceSidebar';
-
-const APPEARANCE = {
-  theme: 'light',
-  fontFamily: 'system',
-  fontSize: 14,
-  density: 'comfortable',
-} as const;
 
 const SIDEBAR_DEFAULT = 300;
 
@@ -40,14 +37,17 @@ export function App() {
   const client = useWorkspaceClient();
   const workspace = useWorkspace(client);
   const serverInfo = useServerInfo(client);
+  const preferences = useUiPreferences();
+  const modelState = useModelSettings(client);
+  const en = preferences.locale === 'en';
 
   const [tab, setTab] = useState<WorkspaceTab>('chats');
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [pushedSessionId, setPushedSessionId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>('appearance');
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const [draft, setDraft] = useState('');
 
@@ -71,14 +71,8 @@ export function App() {
     [activeSessions],
   );
 
-  // 项目标签下根页是项目，会话以推入页呈现；会话标签下选中会话就是根页。
-  const activeSessionId = tab === 'projects' ? pushedSessionId : selectedSessionId;
-  const activeSession = useMemo(
-    () =>
-      activeSessions.find((session) => session.session_id === activeSessionId) ??
-      null,
-    [activeSessions, activeSessionId],
-  );
+  // 会话只作为项目页的推入页存在；Bot 直聊不经过 Session。
+  const activeSessionId = pushedSessionId;
   const activeSessionView = useMemo(
     () => sessionViews.find((session) => session.id === activeSessionId),
     [sessionViews, activeSessionId],
@@ -93,26 +87,24 @@ export function App() {
   );
 
   const stream = useSessionStream(client, activeSessionId);
+  const botThread = useBotThread(client, selectedBotId);
 
   useEffect(() => {
     setDraft('');
-  }, [activeSessionId]);
+  }, [activeSessionId, selectedBotId]);
 
-  // 首次加载后把最近一个会话放到主区域，避免启动即空白。
+  // 首次加载后选中第一个机器人，避免启动即空白。
   const autoSelected = useRef(false);
   useEffect(() => {
     if (autoSelected.current || workspace.loading) return;
     autoSelected.current = true;
-    const latest = [...activeSessions].sort(
-      (a, b) => b.created_at_ms - a.created_at_ms,
-    )[0];
-    if (latest) {
-      setSelectedSessionId(latest.session_id);
+    if (workspace.bots[0]) {
+      setSelectedBotId(workspace.bots[0].profile.id);
     } else if (workspace.projects[0]) {
       setTab('projects');
       setSelectedProjectId(workspace.projects[0].id);
     }
-  }, [workspace.loading, activeSessions, workspace.projects]);
+  }, [workspace.loading, workspace.bots, workspace.projects]);
 
   const botNameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -143,13 +135,12 @@ export function App() {
         const project = session.project_id
           ? workspace.projects.find((item) => item.id === session.project_id)
           : undefined;
-        const created = new Date(session.created_at_ms).toLocaleString('zh-CN', {
-          hour12: false,
-        });
         return {
           id: session.session_id,
           title: sessionTitle(session),
-          detail: [project?.name, created].filter(Boolean).join(' · '),
+          updatedAt: session.created_at_ms,
+          projectId: session.project_id ?? null,
+          projectName: project?.name,
         };
       }),
     [archivedSessions, workspace.projects],
@@ -163,66 +154,36 @@ export function App() {
   const selectBot = (botId: string) => {
     setTab('chats');
     setPushedSessionId(null);
-    setSelectedSessionId(null);
     setSelectedBotId(botId);
   };
 
   const selectProject = (projectId: string) => {
     setTab('projects');
-    setSelectedSessionId(null);
     setPushedSessionId(null);
     setSelectedProjectId(projectId);
   };
 
+  // 会话一律以推入页呈现：有项目就压在项目页上，没有项目就自己当根页。
   const openSession = (sessionId: string) => {
     const info = workspace.sessions.find((session) => session.session_id === sessionId);
-    if (tab === 'projects' || info?.project_id) {
-      setTab('projects');
-      setSelectedProjectId(info?.project_id ?? selectedProjectId);
-      setPushedSessionId(sessionId);
-      return;
-    }
-    setTab('chats');
-    setPushedSessionId(null);
-    setSelectedSessionId(sessionId);
+    setTab('projects');
+    setSelectedProjectId(info?.project_id ?? null);
+    setPushedSessionId(sessionId);
   };
 
-  const startSession = async (context?: {
-    projectId?: string;
-    agentId?: string;
-    agentVersion?: number;
-    name?: string;
-  }) => {
-    const projectId = context?.projectId ?? (tab === 'projects' ? selectedProjectId ?? undefined : undefined);
-    // 显式 agent 优先；否则会话标签下沿用当前机器人。
-    const useBot = !context?.agentId && tab === 'chats' ? selectedBot : null;
-    const created = await workspace.createSession({
-      projectId,
-      agentId: context?.agentId ?? useBot?.profile.agent.id,
-      agentVersion: context?.agentVersion ?? useBot?.profile.agent.version,
-      name: context?.name ?? useBot?.profile.name,
-    });
+  // Bot 不建会话：只有项目页能新建 Session，agent 用服务端默认。
+  const startSession = async (projectId?: string) => {
+    const created = await workspace.createSession({ projectId });
     if (!created) return;
     setDraft('');
-    if (projectId) {
-      setTab('projects');
-      setSelectedProjectId(projectId);
-      setPushedSessionId(created.session_id);
-      return;
-    }
-    setTab('chats');
-    setPushedSessionId(null);
-    setSelectedSessionId(created.session_id);
-    if (useBot) setSelectedBotId(useBot.profile.id);
+    setTab('projects');
+    setSelectedProjectId(created.project_id ?? null);
+    setPushedSessionId(created.session_id);
   };
 
   const popRoute = () => {
     if (pushedSessionId) {
       setPushedSessionId(null);
-      return;
-    }
-    if (tab === 'chats' && selectedSessionId) {
-      setSelectedSessionId(null);
       return;
     }
     if (tab === 'projects' && selectedProjectId) {
@@ -243,9 +204,7 @@ export function App() {
       },
       overlayCapsule: true,
       node: (
-        <ChatPage
-          title={view.title}
-          subtitle={project?.name}
+        <SessionMessageView
           messages={stream.messages}
           busy={stream.busy}
           connected={stream.connected}
@@ -272,9 +231,25 @@ export function App() {
 
   const pages: AgentRoutePage[] = [];
   if (tab === 'settings') {
+    const settingsTitles: Record<SettingsSection, string> =
+      preferences.locale === 'en'
+        ? {
+            appearance: 'Appearance',
+            models: 'Models',
+            archived: 'Archived chats',
+            debug: 'Debug',
+            about: 'About',
+          }
+        : {
+            appearance: '外观',
+            models: '模型',
+            archived: '已归档的聊天',
+            debug: '调试',
+            about: '关于',
+          };
     pages.push({
       key: 'settings',
-      capsule: { title: '设置' },
+      capsule: { title: settingsTitles[settingsSection] },
       node: (
         <SettingsPage
           section={settingsSection}
@@ -286,6 +261,12 @@ export function App() {
           sessionCount={activeSessions.length}
           archivedCount={archivedSessions.length}
           archived={archivedItems}
+          projects={projectViews.map((project) => ({
+            id: project.id,
+            name: project.name,
+          }))}
+          preferences={preferences}
+          modelState={modelState}
           info={serverInfo.info}
           infoLoading={serverInfo.loading}
           infoError={serverInfo.error}
@@ -303,51 +284,62 @@ export function App() {
         capsule: {
           title: selectedProject.name,
           subtitle: selectedProject.root_path,
+          // header 属于路由栈：页面只在胶囊里登记「新建会话」，自己不再画头部。
+          actions: (
+            <Codroid.Button
+              tone="primary"
+              onClick={() => void startSession(selectedProject.id)}
+            >
+              {en ? 'New session' : '新建会话'}
+            </Codroid.Button>
+          ),
         },
         node: (
-          <HomePage
-            title={selectedProject.name}
-            subtitle={selectedProject.root_path}
+          <ProjectPage
             sessions={projectSessions}
             activeSessionId={pushedSessionId ?? undefined}
-            emptyTitle="这个项目还没有会话"
-            emptyHint="新建会话后，消息会出现在项目页里，返回仍回到项目。"
-            startLabel="新建会话"
+            emptyTitle={en ? 'No sessions in this project' : '这个项目还没有会话'}
+            emptyHint={
+              en
+                ? 'Use “New session” in the top right to start; messages appear on this project page.'
+                : '用右上角的「新建会话」开始，消息会出现在项目页里。'
+            }
             onOpenSession={(session) => openSession(session.id)}
-            onStartSession={() => void startSession({ projectId: selectedProject.id })}
           />
         ),
       });
-      if (activeSessionView) pages.push(sessionPage(activeSessionView));
     }
-  } else if (activeSessionView) {
-    pages.push(sessionPage(activeSessionView));
+    // 自由会话没有项目页可压，自己当根页。
+    if (activeSessionView) pages.push(sessionPage(activeSessionView));
   } else if (selectedBot) {
-    const botSessions = sessionViews.filter(
-      (session) => session.botId === selectedBot.profile.id,
-    );
     pages.push({
       key: `bot:${selectedBot.profile.id}`,
       capsule: {
         title: selectedBot.profile.name,
         subtitle: selectedBot.profile.discovery.description,
+        avatarId: selectedBot.profile.id,
+        avatarName: selectedBot.profile.name,
+        status: botThread.busy ? 'busy' : 'online',
       },
+      overlayCapsule: true,
       node: (
-        <HomePage
-          title={selectedBot.profile.name}
-          subtitle={selectedBot.profile.discovery.description}
-          sessions={botSessions}
-          emptyTitle="还没有与这个机器人对话"
-          emptyHint="开始一个会话，机器人会用它的配置接手。"
-          startLabel="开始新会话"
-          onOpenSession={(session) => openSession(session.id)}
-          onStartSession={() =>
-            void startSession({
-              agentId: selectedBot.profile.agent.id,
-              agentVersion: selectedBot.profile.agent.version,
-              name: selectedBot.profile.name,
-            })
-          }
+        <BotMessageView
+          messages={botThread.messages}
+          busy={botThread.busy}
+          connected={botThread.connected}
+          error={botThread.error}
+          composerDisabled={botThread.composerDisabled}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSubmit={(value) => {
+            setDraft('');
+            void botThread.send(value).then((ok) => {
+              if (!ok) setDraft(value);
+            });
+          }}
+          onStop={() => void botThread.stop()}
+          onOpenSession={openSession}
+          resetKey={selectedBot.profile.id}
         />
       ),
     });
@@ -355,19 +347,33 @@ export function App() {
 
   const empty =
     workspace.loading && !workspace.sessions.length ? (
-      <Codroid.EmptyState title="正在准备工作区" description="加载机器人、项目与会话…" />
+      <Codroid.EmptyState
+        title={en ? 'Preparing workspace' : '正在准备工作区'}
+        description={
+          en
+            ? 'Loading bots, projects and sessions…'
+            : '加载机器人、项目与会话…'
+        }
+      />
     ) : (
       <Codroid.EmptyState
-        title={tab === 'projects' ? '选择或新建项目' : '选择机器人或会话'}
+        title={
+          tab === 'projects'
+            ? en
+              ? 'Select or create a project'
+              : '选择或新建项目'
+            : en
+              ? 'Select a bot'
+              : '选择一个机器人'
+        }
         description={
           tab === 'projects'
-            ? '左侧项目列表会显示项目内的会话。'
-            : '从左侧选择一项，或新建会话开始。'
-        }
-        action={
-          <Codroid.Button tone="primary" onClick={() => void startSession()}>
-            新建会话
-          </Codroid.Button>
+            ? en
+              ? 'The project list on the left shows sessions inside each project.'
+              : '左侧项目列表会显示项目内的会话。'
+            : en
+              ? 'Pick a bot on the left to start chatting.'
+              : '从左侧选择一个机器人，直接开始对话。'
         }
       />
     );
@@ -390,13 +396,16 @@ export function App() {
         setSettingsSection(section);
         setTab('settings');
       }}
-      onNewSession={() => void startSession()}
+      onNewSession={() => void startSession(selectedProjectId ?? undefined)}
     />
   );
 
   return (
-    <Codroid.I18nProvider>
-      <Codroid.AppearanceProvider settings={APPEARANCE}>
+    <Codroid.I18nProvider locale={preferences.locale}>
+      <Codroid.AppearanceProvider
+        settings={preferences.appearance}
+        onChange={preferences.setAppearance}
+      >
         <Codroid.AppShell
           platform="mac"
           sidebarWidth={sidebarWidth}
@@ -414,8 +423,8 @@ export function App() {
                 <button
                   type="button"
                   className="ob-panelToggle"
-                  aria-label="打开会话面板"
-                  title="会话面板"
+                  aria-label={en ? 'Open session panel' : '打开会话面板'}
+                  title={en ? 'Session panel' : '会话面板'}
                   onClick={() => setPanelOpen(true)}
                 >
                   <Codroid.PanelRightIcon size={16} />

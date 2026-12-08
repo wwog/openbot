@@ -2,9 +2,12 @@
 //! 所有方法只在 actor handler 内调用；不 await 外部 IO。
 //! 写入统一经 WriterHandle，状态迁移统一经 core Turn。
 
+use std::sync::Arc;
+
 use openbot_core::{
-    CancelReason, EventPayload, SessionStatus, TraceId, TurnEvent, TurnId, TurnOutcome,
+    CancelReason, EventPayload, ModelRef, SessionStatus, TraceId, TurnEvent, TurnId, TurnOutcome,
 };
+use openbot_model::ModelProvider;
 use tokio_util::sync::CancellationToken;
 
 use super::actor::{SessionActor, WorkerPanicked, terminal_payload};
@@ -79,6 +82,8 @@ impl SessionActor {
         let _ = turn.apply(TurnEvent::Start);
         self.state.append_user_input(&queued.input);
 
+        // 模型解析必须在 turn 启动时完成：活动 turn 不随设置热更新改变 provider。
+        let (provider, model) = self.resolve_turn_model(queued.model.as_ref());
         let trace = turn.trace_id().clone();
         let turn_id = turn.id().clone();
         let epoch = turn.epoch();
@@ -87,7 +92,8 @@ impl SessionActor {
                 EventPayload::TurnStarted {
                     epoch,
                     agent_version: self.agent.spec.version,
-                    model: self.agent.spec.model.model.clone(),
+                    model: model.model.clone(),
+                    provider: Some(model.provider.clone()),
                 },
                 Some(turn_id.clone()),
                 trace,
@@ -104,6 +110,8 @@ impl SessionActor {
             self.id.clone(),
             turn.clone(),
             self.agent.clone(),
+            provider,
+            model,
             self.self_ref.clone(),
             self.bus.clone(),
             self.state.history.clone(),
@@ -126,6 +134,53 @@ impl SessionActor {
                     .await;
             }
         });
+    }
+
+    /// 解析本 turn 使用的 provider：单 turn 覆盖 > 会话模型 > Agent 默认。
+    /// 找不到时回退默认并落 `SessionModelChanged`，保证并发设置变更不会卡死会话。
+    pub(crate) fn resolve_turn_model(
+        &mut self,
+        override_model: Option<&ModelRef>,
+    ) -> (Arc<dyn ModelProvider>, ModelRef) {
+        let requested = override_model
+            .cloned()
+            .or_else(|| self.state.model.clone())
+            .or_else(|| self.providers.default_model())
+            .unwrap_or_else(|| self.agent.spec.model.clone());
+        if let Ok(provider) = self.providers.resolve(&requested) {
+            return (provider, requested);
+        }
+        let fallback = self
+            .providers
+            .default_model()
+            .unwrap_or_else(|| self.agent.spec.model.clone());
+        if fallback != requested
+            && let Ok(provider) = self.providers.resolve(&fallback)
+        {
+            // 单 turn 覆盖失效只回退，不改会话选择；会话模型失效才持久化新默认。
+            if override_model.is_none() {
+                self.set_session_model(fallback.clone());
+            }
+            return (provider, fallback);
+        }
+        // 最后兜底：Agent 激活时已经解析过的 provider；后续采样会给出可读的模型错误。
+        (self.agent.provider.clone(), self.agent.spec.model.clone())
+    }
+
+    /// 更新会话级模型并落 durable 事件；只影响之后启动的 turn。
+    pub(crate) fn set_session_model(&mut self, model: ModelRef) {
+        if self.state.model.as_ref() == Some(&model) {
+            return;
+        }
+        self.state.model = Some(model.clone());
+        self.writer.append(
+            vec![EventDraft::new(
+                EventPayload::SessionModelChanged { model },
+                None,
+                TraceId::generate(),
+            )],
+            Vec::new(),
+        );
     }
 
     /// 取消 active；`start_next` 为 false 时留给调用方安排下一 turn。

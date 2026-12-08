@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use kameo::actor::ActorRef;
 use openbot_core::{
-    ApprovalDecision, ApprovalPolicy, IncompleteReason, RiskLevel, SessionId, Turn, TurnError,
-    TurnErrorKind, TurnOutcome, TurnState,
+    ApprovalDecision, ApprovalPolicy, IncompleteReason, ModelRef, RiskLevel, SessionId, Turn,
+    TurnError, TurnErrorKind, TurnOutcome, TurnState,
 };
-use openbot_model::{ModelResponse, ModelToolCall, StopReason};
+use openbot_model::{ModelProvider, ModelResponse, ModelToolCall, StopReason};
 use openbot_tools::command_safety::{
     CommandSafety, assess_exec_command, exec_command_argv, is_dangerous_command,
 };
@@ -84,6 +84,10 @@ pub struct TurnWorker {
     pub(crate) session_id: SessionId,
     pub(crate) turn: Turn,
     pub(crate) agent: Arc<ResolvedAgent>,
+    /// turn 启动时解析的 provider；活动 turn 内不随设置变化。
+    pub(crate) provider: Arc<dyn ModelProvider>,
+    /// 与 provider 对应的模型引用；写入 TurnStarted 与请求元数据。
+    pub(crate) model: ModelRef,
     pub(crate) actor: ActorRef<SessionActor>,
     pub(crate) bus: EventBus,
     pub(crate) history: Vec<openbot_model::ModelItem>,
@@ -101,6 +105,8 @@ impl TurnWorker {
         session_id: SessionId,
         turn: Turn,
         agent: Arc<ResolvedAgent>,
+        provider: Arc<dyn ModelProvider>,
+        model: ModelRef,
         actor: ActorRef<SessionActor>,
         bus: EventBus,
         history: Vec<openbot_model::ModelItem>,
@@ -114,6 +120,8 @@ impl TurnWorker {
             session_id,
             turn,
             agent,
+            provider,
+            model,
             actor,
             bus,
             history,

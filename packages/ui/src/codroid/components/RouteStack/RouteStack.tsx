@@ -34,6 +34,8 @@ export interface RouteCapsule {
   avatarId?: string
   avatarName?: string
   status?: PresenceStatus
+  /** 页面在胶囊里登记的操作区（例如项目页的「新建会话」）。 */
+  actions?: ReactNode
   /** 有此回调时，身份区可点并显示信息键。 */
   onInfo?: () => void
 }
@@ -370,6 +372,7 @@ export function RouteStack({
           avatarId={top.capsule?.avatarId ?? top.key}
           avatarName={top.capsule?.avatarName}
           status={top.capsule?.status}
+          actions={top.capsule?.actions}
           onInfo={top.capsule?.onInfo}
           onBack={canGoBack ? onBack : undefined}
           animating={animating || drag !== null}

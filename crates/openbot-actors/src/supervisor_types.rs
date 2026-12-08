@@ -2,7 +2,9 @@
 //! 网关/服务只依赖这些类型；actor 状态机在 supervisor.rs。
 //! 不包含存储/事件/调用逻辑。
 
-use openbot_core::{AgentRef, BotId, NodeId, ProjectId, SessionId, SessionOwner, SessionStatus};
+use openbot_core::{
+    AgentRef, BotId, ModelRef, NodeId, ProjectId, SessionId, SessionOwner, SessionStatus,
+};
 use openbot_store::{LogError, RecordError};
 
 use crate::agent::AgentError;
@@ -14,6 +16,9 @@ pub struct SessionInfo {
     pub session_id: SessionId,
     pub agent: AgentRef,
     pub status: SessionStatus,
+    /// 会话级模型；None 表示旧会话，启动 turn 时回落到 Agent 默认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
     pub cwd: std::path::PathBuf,
     pub created_at_ms: u64,
     /// 用户可读会话名。

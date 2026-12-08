@@ -19,6 +19,7 @@ fn batch(from: u64, to: u64, terminal: bool) -> EventBatch {
                     epoch: 1,
                     agent_version: 1,
                     model: "mock".to_owned(),
+                    provider: Some("mock".to_owned()),
                 }
             };
             openbot_core::EventEnvelope::new(

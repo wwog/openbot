@@ -2,7 +2,7 @@
 //! 未完成 turn（Queued/Started 无终态）统一标记 Interrupted；不自动重放副作用。
 //! 不负责写恢复事件；SessionActor 启动时负责落 SessionRecovered/TurnInterrupted。
 
-use openbot_core::{EventPayload, SessionId, SessionStatus, TurnId};
+use openbot_core::{EventPayload, ModelRef, SessionId, SessionStatus, TurnId};
 use openbot_model::ModelItem;
 use openbot_store::{LogError, SessionLog};
 
@@ -25,6 +25,7 @@ pub async fn recover(
     let mut open: Vec<TurnId> = Vec::new();
     let mut archived = false;
     let mut last_seq = 0;
+    let mut model: Option<ModelRef> = None;
 
     for envelope in events {
         last_seq = envelope.seq;
@@ -62,6 +63,7 @@ pub async fn recover(
                     is_error,
                 });
             }
+            EventPayload::SessionModelChanged { model: changed } => model = Some(changed),
             EventPayload::SessionArchived => archived = true,
             _ => {}
         }
@@ -72,8 +74,10 @@ pub async fn recover(
     } else {
         SessionStatus::Idle
     };
+    let mut state = SessionState::new(history, last_seq, status);
+    state.model = model;
     Ok(RecoveredSession {
-        state: SessionState::new(history, last_seq, status),
+        state,
         interrupted: open,
     })
 }

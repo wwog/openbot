@@ -330,6 +330,7 @@ async fn startup_restores_unfinished_session_and_writes_interrupted() {
                 epoch: 1,
                 agent_version: 1,
                 model: "fake-model".to_owned(),
+                provider: Some("fake".to_owned()),
             },
         ),
     ];

@@ -181,33 +181,9 @@ body,
   overflow: auto;
 }
 
-.ob-pageHead {
-  display: flex;
-  flex: 0 0 auto;
-  gap: var(--sp-4);
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: var(--sp-5) var(--sp-6) var(--sp-3);
-}
-
-.ob-pageTitles h1 {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: var(--fs-xl);
-  font-weight: 500;
-}
-
-.ob-pagePath {
-  margin: 4px 0 0;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  word-break: break-all;
-}
-
 .ob-pageBody {
   flex: 1 1 auto;
-  padding: 0 var(--sp-6) var(--sp-8);
+  padding: var(--sp-5) var(--sp-6) var(--sp-8);
 }
 
 .ob-pageSessions {

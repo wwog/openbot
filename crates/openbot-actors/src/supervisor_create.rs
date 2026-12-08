@@ -38,6 +38,7 @@ async fn create_session(
         session_id: session_id.clone(),
         agent: spec.agent.clone(),
         status,
+        model: spec.model.clone(),
         cwd: spec.cwd.clone(),
         created_at_ms: deps.clock.now_ms(),
         name: spec.name.clone(),
@@ -73,6 +74,7 @@ async fn create_session(
         log: deps.log.clone(),
         bus: deps.bus.clone(),
         clock: deps.clock.clone(),
+        providers: deps.providers.clone(),
         recovery: RecoveredSession {
             state: recovered.state,
             interrupted: recovered.interrupted,

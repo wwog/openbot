@@ -68,6 +68,60 @@ export interface ServerInfoWire {
   agent: string;
 }
 
+/** 供应商下的模型能力；字段与 Rust 侧 snake_case 一致。 */
+export interface ProviderModelWire {
+  id: string;
+  context_window: number;
+  max_output_tokens: number;
+  supports_tools: boolean;
+  supports_reasoning: boolean;
+  supports_vision: boolean;
+  supports_video: boolean;
+  supports_pdf: boolean;
+  supports_structured_output: boolean;
+  supports_web_search: boolean;
+  supports_system_messages: boolean;
+  reasoning_levels: string[];
+  enabled: boolean;
+}
+
+export interface ProviderWire {
+  id: string;
+  name: string;
+  api: 'chat' | 'responses' | 'anthropic';
+  base_url: string;
+  /** 永远为空字符串：服务端不回传密钥。 */
+  api_key: string;
+  api_key_configured: boolean;
+  enabled: boolean;
+  models: ProviderModelWire[];
+}
+
+export interface ProviderDraftWire {
+  id?: string | null;
+  name: string;
+  api: 'chat' | 'responses' | 'anthropic';
+  base_url: string;
+  api_key: string;
+  enabled: boolean;
+  models: ProviderModelWire[];
+}
+
+export interface ModelRefWire {
+  provider: string;
+  model: string;
+}
+
+export interface ModelDefaultsWire {
+  default_model: ModelRefWire | null;
+  fast_model: ModelRefWire | null;
+}
+
+export interface ModelChoiceWire {
+  provider: string;
+  model: string;
+}
+
 /** durable 事件的 `payload`：`event` 是类型名，`data` 是具体字段。 */
 export interface DurablePayload {
   event: string;
@@ -109,6 +163,85 @@ export type StreamEvent =
   | { kind: 'durable'; envelope: DurableEnvelope }
   | { kind: 'ephemeral'; event: EphemeralWire };
 
+/** BotThread；只用 id 与状态，其余字段（参与者/scope）由服务端校验。 */
+export interface BotThreadWire {
+  id: string;
+  status: 'active' | 'closed';
+}
+
+/** BotThread 读模型里的一条消息；`seq` 在 thread 内单调。 */
+export interface ConversationMessageWire {
+  seq: number;
+  conversation: string;
+  role: 'user' | 'bot';
+  text: string;
+  at_ms: number;
+}
+
+/** BotTurn 的实时事件；`type` 与网关 `ProfileBotEvent` 的 snake_case 值一致。 */
+interface ProfileBotEventBase {
+  bot_id: string;
+  thread_id: string;
+  turn_id: string;
+}
+
+export type ProfileBotEventWire =
+  | (ProfileBotEventBase & {
+      type: 'accepted';
+      client_msg_id: string;
+      queue_position: number;
+    })
+  | (ProfileBotEventBase & { type: 'thinking'; step: number })
+  | (ProfileBotEventBase & { type: 'tool_call'; name: string; arguments: unknown })
+  | (ProfileBotEventBase & {
+      type: 'tool_result';
+      name: string;
+      output: string;
+      is_error: boolean;
+    })
+  | (ProfileBotEventBase & { type: 'reply'; text: string })
+  | (ProfileBotEventBase & { type: 'dispatched'; session_id: string })
+  | (ProfileBotEventBase & { type: 'stopped'; reason: string })
+  | (ProfileBotEventBase & { type: 'parent_stopped'; parent_turn_id: string })
+  | (ProfileBotEventBase & {
+      type: 'failed';
+      message: string;
+      retryable: boolean;
+    });
+
+/** BotThread 事件流；服务端不回放，`lagged` 之后必须重拉历史。 */
+export type BotStreamEvent =
+  | { kind: 'open' }
+  | { kind: 'error' }
+  | { kind: 'lagged'; skipped?: number }
+  | { kind: 'profile'; event: ProfileBotEventWire };
+
+/** 网关错误信封 `{error:{code,message,retryable,next}}` 的客户端形态。 */
+export interface WorkspaceApiErrorInit {
+  status: number;
+  code: string;
+  message: string;
+  next: string;
+  retryable: boolean;
+}
+
+/** 带稳定 code 与「下一步」文案的协议错误；界面按 code 决定降级动作。 */
+export class WorkspaceApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly next: string;
+  readonly retryable: boolean;
+
+  constructor(init: WorkspaceApiErrorInit) {
+    super(init.message);
+    this.name = 'WorkspaceApiError';
+    this.status = init.status;
+    this.code = init.code;
+    this.next = init.next;
+    this.retryable = init.retryable;
+  }
+}
+
 export interface CreateSessionInput {
   agentId?: string;
   agentVersion?: number;
@@ -122,6 +255,17 @@ export interface WorkspaceClient {
   listProjects(): Promise<ProjectRecordWire[]>;
   listSessions(): Promise<SessionInfoWire[]>;
   getServerInfo(): Promise<ServerInfoWire>;
+  listProviders(): Promise<ProviderWire[]>;
+  saveProvider(draft: ProviderDraftWire): Promise<ProviderWire>;
+  deleteProvider(providerId: string): Promise<void>;
+  listModels(): Promise<ModelChoiceWire[]>;
+  getModelDefaults(): Promise<ModelDefaultsWire>;
+  saveModelDefaults(defaults: ModelDefaultsWire): Promise<ModelDefaultsWire>;
+  discoverModels(draft: ProviderDraftWire): Promise<{ models: ProviderModelWire[] }>;
+  testModel(
+    draft: ProviderDraftWire,
+    model: string,
+  ): Promise<{ ok: boolean; error?: string }>;
   createSession(input: CreateSessionInput): Promise<SessionInfoWire>;
   renameSession(sessionId: string, name: string): Promise<SessionInfoWire>;
   createProject(name: string, rootPath?: string): Promise<ProjectRecordWire>;
@@ -135,17 +279,67 @@ export interface WorkspaceClient {
     reason?: string,
   ): Promise<void>;
   subscribe(sessionId: string, onEvent: (event: StreamEvent) => void): () => void;
+  /** 登记使用者↔Bot 线程；线程 id 由服务端给，前端不自己拼。 */
+  ensureBotThread(botId: string): Promise<BotThreadWire>;
+  listBotThreadMessages(
+    botId: string,
+    threadId: string,
+    limit?: number,
+  ): Promise<ConversationMessageWire[]>;
+  sendBotMessage(
+    botId: string,
+    threadId: string,
+    text: string,
+    clientMsgId: string,
+  ): Promise<void>;
+  stopBotTurn(botId: string, threadId: string, turnId?: string): Promise<void>;
+  subscribeBotThread(
+    botId: string,
+    threadId: string,
+    onEvent: (event: BotStreamEvent) => void,
+  ): () => void;
 }
 
-async function readError(response: Response): Promise<string> {
+async function readApiError(response: Response): Promise<WorkspaceApiError> {
+  const status = response.status;
   try {
     const body = (await response.json()) as Record<string, unknown>;
-    const message = body.message ?? body.error ?? body.code;
-    if (typeof message === 'string' && message.trim()) return message;
+    // 网关错误体是 `{error:{code,message,retryable,next}}`；把对象当字符串读会
+    // 退化成「服务器返回 429」，队列满与线程关闭就再也分不出来。
+    const envelope = body.error;
+    if (envelope && typeof envelope === 'object') {
+      const record = envelope as Record<string, unknown>;
+      return new WorkspaceApiError({
+        status,
+        code: typeof record.code === 'string' ? record.code : 'http_error',
+        message:
+          typeof record.message === 'string' && record.message.trim()
+            ? record.message
+            : `服务器返回 ${status}`,
+        next: typeof record.next === 'string' ? record.next : '',
+        retryable: record.retryable === true,
+      });
+    }
+    const message = body.message ?? body.code;
+    if (typeof message === 'string' && message.trim()) {
+      return new WorkspaceApiError({
+        status,
+        code: 'http_error',
+        message,
+        next: '',
+        retryable: status >= 500,
+      });
+    }
   } catch {
     // 非 JSON 错误体：只保留状态码，避免把 HTML 错误页塞进界面。
   }
-  return `服务器返回 ${response.status}`;
+  return new WorkspaceApiError({
+    status,
+    code: 'http_error',
+    message: `服务器返回 ${status}`,
+    next: '',
+    retryable: status >= 500,
+  });
 }
 
 export function createWorkspaceClient(apiBase: string): WorkspaceClient {
@@ -160,7 +354,7 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
       },
     });
     if (!response.ok) {
-      throw new Error(await readError(response));
+      throw await readApiError(response);
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
@@ -171,6 +365,33 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
     listProjects: () => request<ProjectRecordWire[]>('/api/projects'),
     listSessions: () => request<SessionInfoWire[]>('/api/sessions?include_bot=true'),
     getServerInfo: () => request<ServerInfoWire>('/api/server'),
+    listProviders: () => request<ProviderWire[]>('/api/providers'),
+    saveProvider: (draft) =>
+      request<ProviderWire>('/api/providers', {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      }),
+    async deleteProvider(providerId) {
+      await request<void>(`/api/providers/${providerId}`, { method: 'DELETE' });
+    },
+    listModels: () => request<ModelChoiceWire[]>('/api/models'),
+    getModelDefaults: () =>
+      request<ModelDefaultsWire>('/api/model-defaults'),
+    saveModelDefaults: (defaults) =>
+      request<ModelDefaultsWire>('/api/model-defaults', {
+        method: 'PUT',
+        body: JSON.stringify(defaults),
+      }),
+    discoverModels: (draft) =>
+      request<{ models: ProviderModelWire[] }>('/api/providers/discover', {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      }),
+    testModel: (draft, model) =>
+      request<{ ok: boolean; error?: string }>('/api/providers/test', {
+        method: 'POST',
+        body: JSON.stringify({ ...draft, model }),
+      }),
 
     async createSession(input) {
       const response = await request<SessionInfoWire & { session?: SessionInfoWire }>(
@@ -264,6 +485,65 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
         source.removeEventListener('durable', onDurable as EventListener);
         source.removeEventListener('ephemeral', onEphemeral as EventListener);
         source.removeEventListener('lagged', onLagged);
+        source.close();
+      };
+    },
+
+    ensureBotThread: (botId) =>
+      request<BotThreadWire>(`/api/bots/${botId}/threads`, { method: 'POST' }),
+
+    listBotThreadMessages: (botId, threadId, limit) =>
+      request<ConversationMessageWire[]>(
+        `/api/bots/${botId}/threads/${threadId}/messages?limit=${limit ?? 50}`,
+      ),
+
+    async sendBotMessage(botId, threadId, text, clientMsgId) {
+      await request<unknown>(`/api/bots/${botId}/threads/${threadId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ text, client_msg_id: clientMsgId }),
+      });
+    },
+
+    async stopBotTurn(botId, threadId, turnId) {
+      await request<unknown>(`/api/bots/${botId}/threads/${threadId}/stop`, {
+        method: 'POST',
+        // 不传 turn_id 就是停当前 turn；派生 Session 默认一并停。
+        body: JSON.stringify(turnId ? { turn_id: turnId } : {}),
+      });
+    },
+
+    subscribeBotThread(botId, threadId, onEvent) {
+      // BotThread 流没有回放：漏掉的事件只能靠重拉历史补，所以这里只负责解析。
+      const source = new EventSource(
+        `${base}/api/bots/${botId}/threads/${threadId}/events`,
+      );
+      source.onopen = () => onEvent({ kind: 'open' });
+      source.onerror = () => onEvent({ kind: 'error' });
+      const onProfile = (message: MessageEvent) => {
+        try {
+          onEvent({
+            kind: 'profile',
+            event: JSON.parse(String(message.data)) as ProfileBotEventWire,
+          });
+        } catch {
+          onEvent({ kind: 'error' });
+        }
+      };
+      const onLagged = (message: MessageEvent) => {
+        let skipped: number | undefined;
+        try {
+          const data = JSON.parse(String(message.data)) as { skipped?: number };
+          skipped = typeof data.skipped === 'number' ? data.skipped : undefined;
+        } catch {
+          // 缺字段不影响处理：lagged 一律触发重拉。
+        }
+        onEvent({ kind: 'lagged', skipped });
+      };
+      source.addEventListener('bot_profile', onProfile as EventListener);
+      source.addEventListener('lagged', onLagged as EventListener);
+      return () => {
+        source.removeEventListener('bot_profile', onProfile as EventListener);
+        source.removeEventListener('lagged', onLagged as EventListener);
         source.close();
       };
     },

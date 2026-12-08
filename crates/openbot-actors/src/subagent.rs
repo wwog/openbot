@@ -254,6 +254,7 @@ impl ActorToolHost {
                 client_msg_id: ClientMsgId::generate(),
                 trace_id: openbot_core::TraceId::generate(),
                 mode: EnqueueMode::Queue,
+                model: None,
             })
             .await
             .map_err(|error| ToolError::Internal(format!("spawn enqueue failed: {error}")))?;
@@ -320,6 +321,7 @@ impl ToolHost for ActorToolHost {
                 } else {
                     EnqueueMode::Queue
                 },
+                model: None,
             })
             .await
             .map_err(|error| ToolError::Internal(format!("send_input failed: {error}")))?;

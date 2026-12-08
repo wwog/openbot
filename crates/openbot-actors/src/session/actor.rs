@@ -15,7 +15,7 @@ use openbot_core::{
 use openbot_store::SessionLog;
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::agent::ResolvedAgent;
+use crate::agent::{ProviderResolver, ResolvedAgent};
 use crate::bus::EventBus;
 
 use super::approvals::{ApprovalInfo, ApprovalRegistry};
@@ -51,6 +51,8 @@ pub struct SessionInit {
     pub log: Arc<dyn SessionLog>,
     pub bus: EventBus,
     pub clock: Arc<dyn Clock>,
+    /// 每次 turn 启动时重新解析模型；活动 turn 不受后续设置变更影响。
+    pub providers: Arc<dyn ProviderResolver>,
     pub recovery: RecoveredSession,
     pub config: SessionConfig,
     /// 子代理/用户输入宿主；直接嵌入测试可为 None。
@@ -117,6 +119,7 @@ pub struct SessionActor {
     pub(crate) agent: Arc<ResolvedAgent>,
     pub(crate) bus: EventBus,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) providers: Arc<dyn ProviderResolver>,
     pub(crate) writer: WriterHandle,
     pub(crate) state: SessionState,
     pub(crate) approvals: ApprovalRegistry,
@@ -153,14 +156,20 @@ impl Actor for SessionActor {
         });
 
         let interrupted = init.recovery.interrupted;
+        let mut state = init.recovery.state;
+        // 恢复时以事件里的会话模型为准；旧日志没有该事件时回落到创建时写入的 spec.model。
+        if state.model.is_none() {
+            state.model = init.spec.model.clone();
+        }
         let mut actor = Self {
             id: init.id,
             spec: init.spec,
             agent: init.agent,
             bus: init.bus,
             clock: init.clock,
+            providers: init.providers,
             writer,
-            state: init.recovery.state,
+            state,
             approvals: ApprovalRegistry::new(),
             accepted: HashMap::new(),
             self_ref: actor_ref,

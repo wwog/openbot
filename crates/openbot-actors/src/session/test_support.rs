@@ -83,6 +83,7 @@ pub(crate) async fn harness_with(
     let agent = catalog
         .resolve(&agent_ref, &providers, Arc::new(tools), 0)
         .expect("resolve");
+    let providers: Arc<dyn crate::agent::ProviderResolver> = Arc::new(providers);
 
     let session_spec = openbot_core::SessionSpec::new(agent_ref, dir.path().to_path_buf());
     let recovery = recovery.unwrap_or_else(|| RecoveredSession {
@@ -97,6 +98,7 @@ pub(crate) async fn harness_with(
         log: log.clone(),
         bus: bus.clone(),
         clock: Arc::new(openbot_core::SystemClock),
+        providers,
         recovery,
         config,
         host: None,

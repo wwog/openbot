@@ -5,6 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   DurableEnvelope,
+  ModelDefaultsWire,
   StreamEvent,
   WorkspaceClient,
 } from '../protocol/workspace';
@@ -34,6 +35,25 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     getServerInfo: async () => {
       throw new Error('not used');
     },
+    listProviders: async () => [],
+    saveProvider: async () => {
+      throw new Error('not used');
+    },
+    deleteProvider: async () => undefined,
+    listModels: async () => [],
+    getModelDefaults: async () => ({
+      default_model: null,
+      fast_model: null,
+    }),
+    saveModelDefaults: async (defaults: ModelDefaultsWire) => defaults,
+    discoverModels: async () => ({ models: [] }),
+    testModel: async () => ({ ok: true }),
+    ensureBotThread: async () => {
+      throw new Error('not used');
+    },
+    listBotThreadMessages: async () => [],
+    sendBotMessage: async () => undefined,
+    stopBotTurn: async () => undefined,
     createSession: async () => {
       throw new Error('not used');
     },
@@ -49,7 +69,7 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     resolveApproval: async () => undefined,
     subscribe: () => () => undefined,
     ...overrides,
-  };
+  } as unknown as WorkspaceClient;
 }
 
 describe('useSessionStream', () => {

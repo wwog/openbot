@@ -64,7 +64,8 @@ fn terminal_events_are_exactly_the_five_outcomes() {
         !EventPayload::TurnStarted {
             epoch: 1,
             agent_version: 1,
-            model: "m".to_owned()
+            model: "m".to_owned(),
+            provider: Some("p".to_owned()),
         }
         .is_terminal()
     );
@@ -143,7 +144,7 @@ fn user_input_event_json_is_golden() {
     let json = serde_json::to_string(&env).expect("serialize golden event");
     assert_eq!(
         json,
-        r#"{"v":2,"session_id":"sess_golden","seq":1,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000000,"kind":"user_input","payload":{"event":"user_input","data":{"client_msg_id":"cmsg_golden","parts":[{"type":"text","content":"hello"}]}}}"#
+        r#"{"v":3,"session_id":"sess_golden","seq":1,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000000,"kind":"user_input","payload":{"event":"user_input","data":{"client_msg_id":"cmsg_golden","parts":[{"type":"text","content":"hello"}]}}}"#
     );
 }
 
@@ -167,8 +168,40 @@ fn tool_result_event_json_is_golden() {
     let json = serde_json::to_string(&env).expect("serialize golden event");
     assert_eq!(
         json,
-        r#"{"v":2,"session_id":"sess_golden","seq":2,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000001,"kind":"tool_result","payload":{"event":"tool_result","data":{"call_id":"call_1","name":"shell","parts":[{"type":"text","content":"ok"}],"is_error":false,"duration_ms":3,"truncated":false}}}"#
+        r#"{"v":3,"session_id":"sess_golden","seq":2,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000001,"kind":"tool_result","payload":{"event":"tool_result","data":{"call_id":"call_1","name":"shell","parts":[{"type":"text","content":"ok"}],"is_error":false,"duration_ms":3,"truncated":false}}}"#
     );
+}
+
+#[test]
+fn session_model_changed_event_json_is_golden() {
+    let env = EventEnvelope::new(
+        SessionId::from_string("sess_golden"),
+        3,
+        TraceId::from_string("trace_golden"),
+        1_700_000_000_002,
+        None,
+        EventPayload::SessionModelChanged {
+            model: crate::ModelRef::new("deepseek", "deepseek-chat"),
+        },
+    );
+    let json = serde_json::to_string(&env).expect("serialize golden event");
+    assert_eq!(
+        json,
+        r#"{"v":3,"session_id":"sess_golden","seq":3,"turn_id":null,"parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1700000000002,"kind":"session_model_changed","payload":{"event":"session_model_changed","data":{"model":{"provider":"deepseek","model":"deepseek-chat"}}}}"#
+    );
+}
+
+#[test]
+fn turn_started_without_provider_remains_replayable() {
+    // v2 日志里的 TurnStarted 没有 provider；新增可选字段不能破坏反序列化。
+    let raw = r#"{"v":2,"session_id":"sess_golden","seq":1,"turn_id":"turn_golden","parent_turn_id":null,"trace_id":"trace_golden","ts_ms":1,"kind":"turn_started","payload":{"event":"turn_started","data":{"epoch":1,"agent_version":1,"model":"m"}}}"#;
+    let env: EventEnvelope = serde_json::from_str(raw).expect("v2 event");
+    let env = env.upcast_for_replay().expect("upcast");
+    assert_eq!(env.v, EVENT_SCHEMA_VERSION);
+    assert!(matches!(
+        env.payload,
+        EventPayload::TurnStarted { provider: None, .. }
+    ));
 }
 
 #[test]

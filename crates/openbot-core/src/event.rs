@@ -15,8 +15,9 @@ use crate::outcome::{CancelReason, IncompleteReason, TurnError, TurnUsage};
 use crate::turn::TurnState;
 
 /// 事件 schema 版本；只做加法，破坏性变更必须升版本。
-/// v2 未新增字段，只把版本门禁显式化；v1 日志在读取时 upcast 到 v2。
-pub const EVENT_SCHEMA_VERSION: u16 = 2;
+/// v3 增加 `SessionModelChanged` 与 `TurnStarted.provider`（可选字段）；
+/// v1/v2 日志在读取时按 identity upcast 到 v3。
+pub const EVENT_SCHEMA_VERSION: u16 = 3;
 
 /// replay 仍接受的最老 schema；低于它必须拒绝，不能猜测。
 pub const MIN_SUPPORTED_EVENT_SCHEMA_VERSION: u16 = 1;
@@ -28,6 +29,7 @@ pub enum EventKind {
     SessionCreated,
     AgentBound,
     SessionRecovered,
+    SessionModelChanged,
     SessionArchived,
     UserInput,
     TurnQueued,
@@ -67,6 +69,10 @@ pub enum EventPayload {
         last_seq: u64,
         interrupted_turns: Vec<TurnId>,
     },
+    /// 会话级模型切换；只影响之后启动的 turn，活动 turn 继续用已解析的 provider。
+    SessionModelChanged {
+        model: crate::spec::ModelRef,
+    },
     SessionArchived,
     UserInput {
         client_msg_id: ClientMsgId,
@@ -79,6 +85,9 @@ pub enum EventPayload {
         epoch: u64,
         agent_version: u32,
         model: String,
+        /// 解析后的 provider id；v2 事件没有该字段，读取时为 None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
     },
     ModelRequested {
         step: u32,
@@ -164,6 +173,7 @@ impl EventPayload {
             Self::SessionCreated { .. } => EventKind::SessionCreated,
             Self::AgentBound { .. } => EventKind::AgentBound,
             Self::SessionRecovered { .. } => EventKind::SessionRecovered,
+            Self::SessionModelChanged { .. } => EventKind::SessionModelChanged,
             Self::SessionArchived => EventKind::SessionArchived,
             Self::UserInput { .. } => EventKind::UserInput,
             Self::TurnQueued { .. } => EventKind::TurnQueued,
@@ -264,7 +274,8 @@ impl EventEnvelope {
             )));
         }
         if self.v < EVENT_SCHEMA_VERSION {
-            // v1 与 v2 字段相同；未来字段变化必须在这里做真实转换。
+            // v1/v2 → v3：只新增可选字段与新事件类型，旧事件无需字段转换。
+            // 未来字段变化必须在这里做真实转换。
             self.v = EVENT_SCHEMA_VERSION;
         }
         self.validate_common()?;

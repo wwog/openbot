@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use openbot_core::{SessionStatus, Turn, TurnId};
+use openbot_core::{ModelRef, SessionStatus, Turn, TurnId};
 use openbot_model::{ContentPart, ModelItem};
 use tokio_util::sync::CancellationToken;
 
@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 pub struct QueuedTurn {
     pub turn: Turn,
     pub input: Vec<ContentPart>,
+    /// 单 turn 模型覆盖；None 表示启动时按会话/Agent 默认解析。
+    pub model: Option<ModelRef>,
 }
 
 /// 正在执行的 turn；cancel 由 actor 触发。
@@ -26,6 +28,8 @@ pub struct ActiveTurn {
 #[derive(Clone, Debug)]
 pub struct SessionState {
     pub status: SessionStatus,
+    /// 会话级模型；None 表示跟随 AgentSpec.model。
+    pub model: Option<ModelRef>,
     pub history: Vec<ModelItem>,
     pub queue: VecDeque<QueuedTurn>,
     pub active: Option<ActiveTurn>,
@@ -41,6 +45,7 @@ impl SessionState {
     pub fn new(history: Vec<ModelItem>, last_seq: u64, status: SessionStatus) -> Self {
         Self {
             status,
+            model: None,
             history,
             queue: VecDeque::new(),
             active: None,

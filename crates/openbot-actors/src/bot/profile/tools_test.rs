@@ -147,6 +147,7 @@ impl BotServices for FakeServices {
             session_id: session.session_id,
             status: session.status,
             agent: session.agent,
+            model: None,
             queue_len: 0,
             active_turn: None,
             pending_approvals,

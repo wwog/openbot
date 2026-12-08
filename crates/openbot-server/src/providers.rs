@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openbot_actors::agent::StaticProviderResolver;
+use openbot_gateway::settings_store::SelectedModel;
 use openbot_core::{
     AgentId, AgentLimits, AgentRef, AgentSpec, BotId, BotLevel, BotProfile, BotScope, BotSpec,
     BotVisibility, CodeModePolicy, DiscoveryCard, McpServerRef, ModelRef, PromptPlan,
@@ -50,19 +51,35 @@ pub struct BuiltProvider {
     pub provider: Arc<dyn ModelProvider>,
 }
 
-/// 构造单个模型 provider。
-pub fn build_provider(config: &ServerConfig) -> Result<BuiltProvider, ProviderError> {
-    let api_key = std::env::var(&config.api_key_env)
-        .map_err(|_| ProviderError::MissingKey(config.api_key_env.clone()))?;
+/// 构造单个模型 provider；`selected` 是设置文件里的默认模型，优先于 env。
+pub fn build_provider(
+    config: &ServerConfig,
+    selected: Option<&SelectedModel>,
+) -> Result<BuiltProvider, ProviderError> {
+    let (protocol, base_url, api_key, model_name, provider_id) = match selected {
+        Some(selected) => (
+            protocol_from_api(&selected.api),
+            selected.base_url.clone(),
+            selected.api_key.clone(),
+            selected.model.clone(),
+            selected.provider.clone(),
+        ),
+        None => {
+            let api_key = std::env::var(&config.api_key_env)
+                .map_err(|_| ProviderError::MissingKey(config.api_key_env.clone()))?;
+            (
+                config.protocol,
+                config.base_url.clone(),
+                api_key,
+                config.model.clone(),
+                config.model_provider.clone(),
+            )
+        }
+    };
     if api_key.trim().is_empty() {
         return Err(ProviderError::MissingKey(config.api_key_env.clone()));
     }
-    let mut model_config = ModelConfig::new(
-        config.protocol,
-        config.base_url.clone(),
-        api_key,
-        config.model.clone(),
-    );
+    let mut model_config = ModelConfig::new(protocol, base_url, api_key, model_name.clone());
     model_config.max_tokens = Some(config.max_output_tokens);
     model_config.context_window = 128_000;
     model_config.idle_timeout = Duration::from_secs(60);
@@ -70,9 +87,17 @@ pub fn build_provider(config: &ServerConfig) -> Result<BuiltProvider, ProviderEr
     let provider =
         GrokModel::new(model_config).map_err(|error| ProviderError::Model(error.to_string()))?;
     Ok(BuiltProvider {
-        model: ModelRef::new(config.model_provider.clone(), config.model.clone()),
+        model: ModelRef::new(provider_id, model_name),
         provider: Arc::new(provider),
     })
+}
+
+fn protocol_from_api(api: &str) -> openbot_model::ModelProtocol {
+    match api {
+        "responses" => openbot_model::ModelProtocol::Responses,
+        "anthropic" => openbot_model::ModelProtocol::Messages,
+        _ => openbot_model::ModelProtocol::ChatCompletions,
+    }
 }
 
 /// 内置工具 + MCP 工具构建结果；`mcp` 必须可观测，不能只写日志。
@@ -180,7 +205,11 @@ pub async fn build_tools_with(
 
 /// 构造默认 BotSpec；与 Agent 共用模型端点，路由只调用 emit_decision。
 #[must_use]
-pub fn build_bot_spec(config: &ServerConfig, agent: AgentRef) -> BotSpec {
+pub fn build_bot_spec(
+    config: &ServerConfig,
+    agent: AgentRef,
+    selected: Option<&SelectedModel>,
+) -> BotSpec {
     let bot_id = std::env::var("OPENBOT_BOT_ID").unwrap_or_else(|_| "router".to_owned());
     let prompt = std::env::var("OPENBOT_BOT_PROMPT").unwrap_or_else(|_| {
         "你是 OpenBot 的前台路由器。只通过 emit_decision 工具做决定；不要执行工具，也不要伪造会话结果。"
@@ -189,7 +218,7 @@ pub fn build_bot_spec(config: &ServerConfig, agent: AgentRef) -> BotSpec {
     BotSpec::new(
         BotId::from_string(bot_id),
         1,
-        model_ref(config),
+        model_ref(config, selected),
         PromptPlan {
             system: vec![prompt],
             project_instructions: None,
@@ -228,20 +257,24 @@ pub fn build_default_bot_profile(config: &ServerConfig, agent: AgentRef) -> BotP
     )
 }
 
-/// 构造 AgentSpec 并注册 provider。
+/// 构造 AgentSpec 并注册 provider；设置文件中的默认模型优先。
 pub fn build_agent(
     config: &ServerConfig,
+    selected: Option<&SelectedModel>,
 ) -> Result<(AgentSpec, StaticProviderResolver), ProviderError> {
-    let model = model_ref(config);
+    let model = model_ref(config, selected);
     let mut resolver = StaticProviderResolver::new();
-    if config.model_provider == "mock" {
+    let use_mock = selected.map_or(config.model_provider == "mock", |selected| {
+        selected.provider == "mock"
+    });
+    if use_mock {
         resolver.register(
             model.provider.clone(),
             model.model.clone(),
             mock_provider(MockMode::parse(&config.mock_mode)),
         );
     } else {
-        let built = build_provider(config)?;
+        let built = build_provider(config, selected)?;
         resolver.register(
             built.model.provider.clone(),
             built.model.model.clone(),
@@ -254,11 +287,11 @@ pub fn build_agent(
     Ok((spec, resolver))
 }
 
-fn model_ref(config: &ServerConfig) -> ModelRef {
-    if config.model_provider == "mock" {
-        ModelRef::new("mock", "mock-model")
-    } else {
-        ModelRef::new(config.model_provider.clone(), config.model.clone())
+fn model_ref(config: &ServerConfig, selected: Option<&SelectedModel>) -> ModelRef {
+    match selected {
+        Some(selected) => ModelRef::new(selected.provider.clone(), selected.model.clone()),
+        None if config.model_provider == "mock" => ModelRef::new("mock", "mock-model"),
+        None => ModelRef::new(config.model_provider.clone(), config.model.clone()),
     }
 }
 

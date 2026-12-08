@@ -310,6 +310,7 @@ async fn dispatch_to(runtime: &BotRuntime, session_id: SessionId, text: String) 
         client_msg_id: ClientMsgId::generate(),
         trace_id: TraceId::generate(),
         mode: EnqueueMode::Queue,
+        model: None,
     };
     if let Err(error) = runtime.services.dispatch(&session_id, turn).await {
         runtime.publish_failed(format!("派发失败: {error}"), false);

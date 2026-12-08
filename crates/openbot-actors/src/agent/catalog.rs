@@ -28,6 +28,12 @@ pub enum AgentError {
 /// 按 `ModelRef` 返回具体 provider。
 pub trait ProviderResolver: Send + Sync {
     fn resolve(&self, model: &ModelRef) -> Result<Arc<dyn ModelProvider>, AgentError>;
+
+    /// 当前默认模型；会话模型失效时回退到它。
+    /// 默认实现返回 None，静态 resolver（测试）不需要额外语义。
+    fn default_model(&self) -> Option<ModelRef> {
+        None
+    }
 }
 
 /// 静态 provider 表；组合根在启动时一次性注册。

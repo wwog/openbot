@@ -247,6 +247,7 @@ impl A2aService {
             client_msg_id: message_id.clone(),
             trace_id: TraceId::generate(),
             mode: EnqueueMode::Queue,
+            model: None,
         };
         let accepted = handle.enqueue(turn).await.map_err(map_handle_error)?;
         let now = self.now_ms();

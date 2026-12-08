@@ -98,6 +98,7 @@ async fn kill9_partial_tail_is_truncated_inflight_interrupted_and_legacy_schema_
                 epoch: 1,
                 agent_version: 1,
                 model: "fake-model".to_owned(),
+                provider: Some("fake".to_owned()),
             },
         ),
     ];

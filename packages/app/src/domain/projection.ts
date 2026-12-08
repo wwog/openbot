@@ -66,8 +66,8 @@ function numberValue(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-/** 工具名 → 消息流里的图标分组；未知工具归到 other。 */
-function toolKind(name: string): ToolCall['kind'] {
+/** 工具名 → 消息流里的图标分组；未知工具归到 other。Bot 投影复用同一套归类。 */
+export function toolKind(name: string): ToolCall['kind'] {
   const lower = name.toLowerCase();
   if (/apply_patch|write|edit|create|delete|move/.test(lower)) return 'write';
   if (/read|list|cat|glob|view/.test(lower)) return 'read';

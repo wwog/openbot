@@ -3,7 +3,7 @@
 //! 不改变 SessionActor 的单一写入点语义；远端写入由远端 SessionActor 负责。
 
 use kameo::actor::ActorRef;
-use openbot_core::{ApprovalDecision, ApprovalId, CancelReason, TurnId};
+use openbot_core::{ApprovalDecision, ApprovalId, CancelReason, ModelRef, TurnId};
 
 use crate::node::RemoteSessionClient;
 use crate::session::{
@@ -95,6 +95,21 @@ impl SessionHandle {
                 .resolve_approval(approval_id, decision, reason)
                 .await
                 .map_err(|error| SessionHandleError::Remote(error.to_string())),
+        }
+    }
+
+    pub async fn set_model(&self, model: ModelRef) -> Result<ModelRef, SessionHandleError> {
+        match self {
+            Self::Local(actor) => {
+                let reply = actor
+                    .ask(crate::session::SetSessionModel { model })
+                    .await
+                    .map_err(|error| SessionHandleError::Unavailable(error.to_string()))?;
+                reply.result.map_err(SessionHandleError::Command)
+            }
+            Self::Remote(_) => Err(SessionHandleError::Remote(
+                "remote sessions do not support model switching yet".to_owned(),
+            )),
         }
     }
 

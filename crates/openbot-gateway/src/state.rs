@@ -17,6 +17,9 @@ use openbot_store::{
 };
 use serde::Serialize;
 
+use crate::config_store::ConfigStore;
+use crate::models_config::ModelRegistry;
+
 /// 服务器启动配置的只读摘要；用于设置页展示当前供应商。
 /// 只暴露展示字段，密钥值永远不进入这里。
 #[derive(Clone, Debug, Serialize)]
@@ -64,6 +67,10 @@ pub struct GatewayState {
     pub bot_thread_log: Option<SharedBotThreadLog>,
     /// 启动配置摘要；未注入时 /api/server 返回 503。
     pub server_info: Option<ServerInfo>,
+    /// 模型注册表；未注入时设置相关端点返回 503。
+    pub models: Option<Arc<ModelRegistry>>,
+    /// 应用配置；未注入时 /api/config 返回 503。
+    pub config: Option<Arc<ConfigStore>>,
 }
 
 impl GatewayState {
@@ -91,6 +98,8 @@ impl GatewayState {
             bot_threads: None,
             bot_thread_log: None,
             server_info: None,
+            models: None,
+            config: None,
         }
     }
 
@@ -148,6 +157,42 @@ impl GatewayState {
         self
     }
 
+    #[must_use]
+    pub fn with_models(mut self, models: Option<Arc<ModelRegistry>>) -> Self {
+        self.models = models;
+        self
+    }
+
+    #[must_use]
+    pub fn with_config(mut self, config: Option<Arc<ConfigStore>>) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// 当前启动摘要；默认模型从注册表实时读取，避免设置页保存后仍显示旧值。
+    #[must_use]
+    pub fn current_server_info(&self) -> Option<ServerInfo> {
+        let mut info = self.server_info.clone()?;
+        let models = self.models.as_ref()?;
+        let Some(default) = models.effective_default() else {
+            return Some(info);
+        };
+        let file = models.file();
+        let Some(provider) = file
+            .providers
+            .iter()
+            .find(|provider| provider.id == default.provider)
+        else {
+            return Some(info);
+        };
+        info.provider = default.provider;
+        info.model = default.model;
+        info.protocol = protocol_label(&provider.api).to_owned();
+        info.base_url = provider.base_url.clone();
+        info.api_key_configured = !provider.api_key.trim().is_empty();
+        Some(info)
+    }
+
     pub fn bot_thread_log(&self) -> Result<&SharedBotThreadLog, crate::error::ApiError> {
         self.bot_thread_log
             .as_ref()
@@ -176,5 +221,14 @@ impl GatewayState {
         self.bot
             .as_ref()
             .ok_or_else(|| crate::error::ApiError::not_found("Bot 网关未配置"))
+    }
+}
+
+/// 设置页展示的协议标签；与 models.json 的 api 值双向对应。
+fn protocol_label(api: &str) -> &'static str {
+    match api {
+        "responses" => "responses",
+        "anthropic" => "messages",
+        _ => "chat_completions",
     }
 }

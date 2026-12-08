@@ -3,8 +3,8 @@
 //! 内部 worker 回报类型在 worker.rs，不对外暴露。
 
 use openbot_core::{
-    AgentRef, ApprovalDecision, ApprovalId, CancelReason, ClientMsgId, RiskLevel, SessionId,
-    SessionStatus, TraceId, TurnId, TurnState, TurnUsage,
+    AgentRef, ApprovalDecision, ApprovalId, CancelReason, ClientMsgId, ModelRef, RiskLevel,
+    SessionId, SessionStatus, TraceId, TurnId, TurnState, TurnUsage,
 };
 use openbot_model::ContentPart;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,9 @@ pub struct EnqueueTurn {
     pub trace_id: TraceId,
     #[serde(default)]
     pub mode: EnqueueMode,
+    /// 单 turn 模型覆盖；None 表示启动时按会话/Agent 默认解析。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
 }
 
 impl EnqueueTurn {
@@ -38,6 +41,7 @@ impl EnqueueTurn {
             client_msg_id,
             trace_id: TraceId::generate(),
             mode: EnqueueMode::Queue,
+            model: None,
         }
     }
 }
@@ -59,6 +63,8 @@ pub enum EnqueueRejected {
     NotAccepting { status: SessionStatus },
     #[error("input is empty")]
     EmptyInput,
+    #[error("model {0} is not available")]
+    ModelUnavailable(String),
     #[error("session writer is closed")]
     WriterClosed,
 }
@@ -118,6 +124,18 @@ pub struct ResolveReply {
     pub result: Result<ResolveAck, SessionCommandError>,
 }
 
+/// 设置会话级模型；只影响之后启动的 turn。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSessionModel {
+    pub model: ModelRef,
+}
+
+/// 设置结果；未知模型返回错误，不写事件。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct SetSessionModelReply {
+    pub result: Result<ModelRef, SessionCommandError>,
+}
+
 /// 审批决定请求。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolveRequest {
@@ -148,6 +166,8 @@ pub struct SessionSnapshot {
     pub session_id: SessionId,
     pub status: SessionStatus,
     pub agent: AgentRef,
+    /// 当前会话级模型；None 表示跟随 Agent 默认。
+    pub model: Option<ModelRef>,
     pub queue_len: usize,
     pub active_turn: Option<TurnInfo>,
     pub pending_approvals: Vec<ApprovalInfo>,

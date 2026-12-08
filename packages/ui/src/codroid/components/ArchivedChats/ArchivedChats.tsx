@@ -24,8 +24,8 @@ export interface ArchivedChatsViewProps {
   items: ArchivedChatItem[]
   projects: Array<{ id: string; name: string }>
   loading: boolean
-  onRestore: (id: string) => void
-  onDelete: (id: string) => void
+  onRestore?: (id: string) => void
+  onDelete?: (id: string) => void
 }
 
 interface ArchivedGroup {
@@ -196,22 +196,28 @@ export function ArchivedChatsView({
                           </span>
                         ) : null}
                       </div>
-                      <div className={styles.actions}>
-                        <button
-                          type="button"
-                          className={styles.action}
-                          onClick={() => onRestore(item.id)}
-                        >
-                          {t('settings.archivedRestore')}
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.action} ${styles.danger}`}
-                          onClick={() => onDelete(item.id)}
-                        >
-                          {t('settings.archivedDelete')}
-                        </button>
-                      </div>
+                      {onRestore || onDelete ? (
+                        <div className={styles.actions}>
+                          {onRestore ? (
+                            <button
+                              type="button"
+                              className={styles.action}
+                              onClick={() => onRestore(item.id)}
+                            >
+                              {t('settings.archivedRestore')}
+                            </button>
+                          ) : null}
+                          {onDelete ? (
+                            <button
+                              type="button"
+                              className={`${styles.action} ${styles.danger}`}
+                              onClick={() => onDelete(item.id)}
+                            >
+                              {t('settings.archivedDelete')}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   ))}
                 </div>

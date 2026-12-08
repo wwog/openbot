@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crate::settings_store::SettingsStore;
 use crate::state::{BotGateway, GatewayState};
 
 struct App {
@@ -144,6 +145,20 @@ async fn app_with_token(
         workspace: dir.path().display().to_string(),
         agent: "coder/v1".to_owned(),
     })
+    .with_settings(Some(Arc::new(
+        SettingsStore::load(
+            dir.path().join("ui-settings.json"),
+            SettingsStore::seed(
+                "fake",
+                "Fake",
+                "chat",
+                "http://127.0.0.1:1",
+                "fake-model",
+                None,
+            ),
+        )
+        .expect("settings store"),
+    )))
     .with_admin_token(admin_token);
     App {
         _dir: dir,
@@ -209,6 +224,57 @@ async fn health_and_readiness_are_exposed() {
     let (status, _) = call(&app, Method::GET, "/healthz", None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(&app, Method::GET, "/readyz", None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn provider_settings_round_trip_without_exposing_keys() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+
+    let (status, body) = call(&app, Method::GET, "/api/providers", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0]["id"], "fake");
+    assert_eq!(body[0]["api_key"], "");
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/api/providers",
+        Some(serde_json::json!({
+            "id": "fake",
+            "name": "Renamed",
+            "api": "chat",
+            "base_url": "http://127.0.0.1:1",
+            "api_key": "",
+            "enabled": true,
+            "models": [{
+                "id": "fake-model",
+                "context_window": 128000,
+                "max_output_tokens": 8192,
+                "supports_tools": true,
+                "enabled": true
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], "Renamed");
+    assert_eq!(body["api_key"], "");
+
+    let (status, body) = call(
+        &app,
+        Method::PUT,
+        "/api/model-defaults",
+        Some(serde_json::json!({
+            "default_model": { "provider": "fake", "model": "fake-model" },
+            "fast_model": null
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["default_model"]["model"], "fake-model");
+
+    let (status, _) = call(&app, Method::GET, "/api/models", None).await;
     assert_eq!(status, StatusCode::OK);
 }
 

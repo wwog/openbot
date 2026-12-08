@@ -210,6 +210,7 @@ async fn seed_terminal(harness: &Harness) {
                         epoch: 1,
                         agent_version: 1,
                         model: "mock".to_owned(),
+                        provider: Some("mock".to_owned()),
                     },
                 ),
                 event(
@@ -374,6 +375,7 @@ async fn live_subscription_delivers_terminal_once() {
             epoch: 1,
             agent_version: 1,
             model: "mock".to_owned(),
+            provider: Some("mock".to_owned()),
         },
     ));
     harness.bus.publish_durable(event(

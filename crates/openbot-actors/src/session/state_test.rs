@@ -69,6 +69,7 @@ fn queue_depth_is_reported_after_push() {
     let position = state.push_queue(QueuedTurn {
         turn: turn(1),
         input: vec![],
+        model: None,
     });
     assert_eq!(position, 1);
     assert_eq!(state.queue.len(), 1);

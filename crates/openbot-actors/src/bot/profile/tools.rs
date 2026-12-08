@@ -452,6 +452,7 @@ impl BotTool for DispatchSessionTool {
             client_msg_id: ClientMsgId::generate(),
             trace_id: TraceId::generate(),
             mode: EnqueueMode::Queue,
+            model: None,
         };
         deps.services
             .dispatch_owned(&deps.profile.id, &session_id, turn)

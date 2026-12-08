@@ -51,6 +51,7 @@ fn started(seq: u64, turn: u64) -> EventEnvelope {
             epoch: turn,
             agent_version: 1,
             model: "fake".to_owned(),
+            provider: Some("fake".to_owned()),
         },
     )
 }

@@ -12,6 +12,7 @@ const isDev = process.env.NODE_ENV === 'development';
 let mainWindow: BrowserWindow | null = null;
 
 function createWindow(): void {
+  const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 780,
@@ -19,6 +20,9 @@ function createWindow(): void {
     minHeight: 520,
     title: 'OpenBot',
     backgroundColor: '#ffffff',
+    // 去掉窗口标题栏：macOS 保留交通灯（内容顶到最上面），其他平台完全无边框。
+    // 拖拽靠渲染层的顶部拖拽区（AppShell / SidebarFrame 的 `-webkit-app-region`）。
+    ...(isMac ? { titleBarStyle: 'hidden' as const } : { frame: false }),
     webPreferences: {
       preload: preloadScript,
       contextIsolation: true,

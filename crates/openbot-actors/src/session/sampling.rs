@@ -26,7 +26,6 @@ impl TurnWorker {
             attempt += 1;
             let request = self.model_request(step, items.clone(), tools.clone());
             let stream = match self
-                .agent
                 .provider
                 .stream(request, self.cancel.clone())
                 .await
@@ -132,7 +131,7 @@ impl TurnWorker {
         tools: Vec<openbot_model::ToolDefinition>,
     ) -> ModelRequest {
         let remaining = self.turn.deadline_ms().saturating_sub(self.now_ms()).max(1);
-        let capabilities = self.agent.provider.capabilities();
+        let capabilities = self.provider.capabilities();
         let mut cache = openbot_model::CacheHints::default();
         if capabilities.prompt_cache.key {
             cache.prompt_cache_key = Some(self.session_id.to_string());
@@ -171,7 +170,7 @@ impl TurnWorker {
     }
 
     pub(crate) fn build_context(&self) -> super::context::BuiltContext {
-        let capabilities = self.agent.provider.capabilities();
+        let capabilities = self.provider.capabilities();
         ContextBuilder::new(
             capabilities.max_context_tokens,
             self.agent.spec.limits.max_output_tokens,

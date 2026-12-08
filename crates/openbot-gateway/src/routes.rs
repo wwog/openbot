@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use openbot_actors::bot::{BotRejected, Ingest};
 use openbot_actors::session::{
@@ -20,11 +20,12 @@ use openbot_actors::session::{
 };
 use openbot_actors::supervisor::{
     DetachProject, Drain, DrainAck, EnsureBot, EnsureSession, EnsureSessionOnNode, GetSession,
-    GetSessionHandle, IsDraining, ListSessions, RenameSession, SessionInfo, SupervisorError,
+    GetSessionHandle, IsDraining, ListSessions, RenameSession, SessionInfo, SetSessionModel,
+    SupervisorError,
 };
 use openbot_core::{
-    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, ProjectId,
-    ProjectRecord, SessionId, SessionOwner, SessionSpec, TraceId, TurnId,
+    AgentId, AgentRef, ApprovalDecision, CancelReason, ClientMsgId, ConversationId, ModelRef,
+    ProjectId, ProjectRecord, SessionId, SessionOwner, SessionSpec, TraceId, TurnId,
 };
 use openbot_model::ContentPart;
 use openbot_store::ConversationMessage;
@@ -44,6 +45,14 @@ mod bots_api;
 #[path = "routes/bot_threads.rs"]
 mod bot_threads;
 
+#[path = "routes/settings.rs"]
+mod settings_api;
+
+use settings_api::{
+    delete_provider, discover_models, get_config, get_model_defaults, list_models, list_providers,
+    put_config, set_model_defaults, test_model, upsert_provider,
+};
+
 use bot_threads::{
     bot_thread_events, bot_thread_log, bot_thread_message, bot_thread_messages, bot_thread_stop,
     create_bot_thread, list_bot_threads,
@@ -62,6 +71,22 @@ pub fn router(state: GatewayState) -> Router {
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/api/server", get(server_info))
+        .route(
+            "/api/providers",
+            get(list_providers).post(upsert_provider),
+        )
+        .route(
+            "/api/providers/discover",
+            post(discover_models),
+        )
+        .route("/api/providers/test", post(test_model))
+        .route("/api/providers/{provider_id}", delete(delete_provider))
+        .route(
+            "/api/model-defaults",
+            get(get_model_defaults).put(set_model_defaults),
+        )
+        .route("/api/models", get(list_models))
+        .route("/api/config", get(get_config).put(put_config))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/projects", get(list_projects).post(create_project))
         .route(
@@ -98,6 +123,7 @@ pub fn router(state: GatewayState) -> Router {
             get(get_session).patch(rename_session),
         )
         .route("/api/sessions/{session_id}/messages", post(send_message))
+        .route("/api/sessions/{session_id}/model", put(set_session_model))
         .route("/api/sessions/{session_id}/cancel", post(cancel))
         .route(
             "/api/sessions/{session_id}/approvals/{approval_id}",
@@ -236,6 +262,16 @@ pub struct SendMessageRequest {
     pub client_msg_id: Option<String>,
     #[serde(default)]
     pub mode: EnqueueMode,
+    /// 单 turn 模型覆盖；只影响这一条消息启动的 turn。
+    #[serde(default)]
+    pub model: Option<ModelRef>,
+}
+
+/// 设置会话级模型；只影响之后启动的 turn。
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionModelBody {
+    pub provider: String,
+    pub model: String,
 }
 
 /// 重命名请求体；空字符串表示清除名称。
@@ -307,8 +343,7 @@ async fn health() -> &'static str {
 /// 当前启动配置摘要；设置页据此展示供应商，不包含任何密钥值。
 async fn server_info(State(state): State<GatewayState>) -> Result<Json<ServerInfo>, ApiError> {
     state
-        .server_info
-        .clone()
+        .current_server_info()
         .map(Json)
         .ok_or_else(|| ApiError::unavailable("服务器信息未配置"))
 }
@@ -504,9 +539,33 @@ async fn send_message(
         client_msg_id,
         trace_id: TraceId::generate(),
         mode: request.mode,
+        model: request.model,
     };
     let accepted = actor.enqueue(turn).await.map_err(map_enqueue_handle)?;
     Ok((StatusCode::ACCEPTED, Json(accepted)))
+}
+
+async fn set_session_model(
+    State(state): State<GatewayState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<SessionModelBody>,
+) -> Result<Json<ModelRef>, ApiError> {
+    let session_id = parse_session_id(&session_id)?;
+    if body.provider.trim().is_empty() || body.model.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "provider 与 model 不能为空",
+            "从模型列表重新选择",
+        ));
+    }
+    let reply = state
+        .supervisor
+        .ask(SetSessionModel {
+            session_id,
+            model: ModelRef::new(body.provider, body.model),
+        })
+        .await
+        .map_err(|error| ApiError::unavailable(format!("supervisor 不可用: {error}")))?;
+    reply.result.map(Json).map_err(map_supervisor)
 }
 
 async fn cancel(
@@ -802,6 +861,9 @@ fn map_enqueue(error: EnqueueRejected) -> ApiError {
             "新建会话或刷新会话状态后重试",
         ),
         EnqueueRejected::EmptyInput => ApiError::bad_request("消息不能为空", "输入内容后重试"),
+        EnqueueRejected::ModelUnavailable(model) => {
+            ApiError::bad_request(format!("模型 {model} 不可用"), "刷新模型列表后重新选择")
+        }
         EnqueueRejected::WriterClosed => ApiError::unavailable("会话存储已停止，无法写入新消息"),
     }
 }

@@ -12,7 +12,7 @@ use kameo::reply::{DelegatedReply, ReplySender};
 use openbot_core::{
     AgentRef, AgentSpec, ApprovalDecision, ApprovalId, BotId, BotProfile, BotSpec, BotSpecError,
     BotThread, BotThreadStatus, BotTurnId, CancelReason, Clock, ConversationId, NodeId, ProjectId,
-    SessionId, SessionOwner, SessionRecord, SessionSpec, SessionStatus,
+    ModelRef, SessionId, SessionOwner, SessionRecord, SessionSpec, SessionStatus,
 };
 use openbot_memory::{MemoryStoreMemory, SharedMemoryStore};
 use openbot_store::{
@@ -201,6 +201,19 @@ pub struct RenameSession {
 #[derive(Clone, Debug, kameo::Reply)]
 pub struct RenameSessionReply {
     pub result: Result<SessionInfo, SupervisorError>,
+}
+
+/// 设置会话级模型；只影响之后启动的 turn。
+#[derive(Clone, Debug)]
+pub struct SetSessionModel {
+    pub session_id: SessionId,
+    pub model: ModelRef,
+}
+
+/// SetSessionModel 的 Reply 包装：保留 NotFound/Node 错误供网关映射。
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct SetSessionModelReply {
+    pub result: Result<ModelRef, SupervisorError>,
 }
 
 /// 项目删除后把 session 变回自由会话；返回受影响数量。
@@ -512,7 +525,13 @@ impl Message<EnsureSession> for SupervisorActor {
             });
         }
 
-        if let Some(client_key) = &msg.spec.client_key
+        // 新会话显式固化当时的默认模型；存量会话不再受后续默认切换影响。
+        let mut spec = msg.spec;
+        if spec.model.is_none() {
+            spec.model = self.deps.providers.default_model();
+        }
+
+        if let Some(client_key) = &spec.client_key
             && let Some(session_id) = self.client_keys.get(client_key).cloned()
         {
             return match self.infos.get(&session_id).cloned() {
@@ -526,7 +545,7 @@ impl Message<EnsureSession> for SupervisorActor {
         }
 
         let agent = match self.agents.resolve(
-            &msg.spec.agent,
+            &spec.agent,
             self.deps.providers.as_ref(),
             self.deps.tools.clone(),
             self.deps.clock.now_ms(),
@@ -539,11 +558,10 @@ impl Message<EnsureSession> for SupervisorActor {
             }
         };
         self.agent_actors
-            .entry(msg.spec.agent.clone())
+            .entry(spec.agent.clone())
             .or_insert_with(|| spawn_agent_actor(agent.clone()));
 
-        let key = msg
-            .spec
+        let key = spec
             .client_key
             .clone()
             .unwrap_or_else(|| format!("__anon_{}", SessionId::generate()));
@@ -571,7 +589,7 @@ impl Message<EnsureSession> for SupervisorActor {
             self.deps.clone(),
             key,
             SessionId::generate(),
-            msg.spec.clone(),
+            spec,
             agent,
         );
         delegated
@@ -664,6 +682,59 @@ impl Message<ListSessions> for SupervisorActor {
                 .then_with(|| a.session_id.cmp(&b.session_id))
         });
         infos
+    }
+}
+
+impl Message<SetSessionModel> for SupervisorActor {
+    type Reply = SetSessionModelReply;
+
+    async fn handle(
+        &mut self,
+        msg: SetSessionModel,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self
+            .infos
+            .get(&msg.session_id)
+            .is_some_and(|info| info.node.is_some())
+        {
+            return SetSessionModelReply {
+                result: Err(SupervisorError::Node(
+                    "remote sessions do not support model switching yet".to_owned(),
+                )),
+            };
+        }
+        let Some(actor) = self.sessions.get(&msg.session_id).cloned() else {
+            return SetSessionModelReply {
+                result: Err(SupervisorError::SessionNotFound(msg.session_id)),
+            };
+        };
+        let reply = match actor
+            .ask(crate::session::SetSessionModel {
+                model: msg.model.clone(),
+            })
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                return SetSessionModelReply {
+                    result: Err(SupervisorError::Internal(format!(
+                        "session actor unavailable: {error}"
+                    ))),
+                };
+            }
+        };
+        match reply.result {
+            Ok(model) => {
+                if let Some(info) = self.infos.get_mut(&msg.session_id) {
+                    info.model = Some(model.clone());
+                }
+                SetSessionModelReply { result: Ok(model) }
+            }
+            Err(error) => SetSessionModelReply {
+                result: Err(SupervisorError::Internal(error.to_string())),
+            },
+        }
     }
 }
 

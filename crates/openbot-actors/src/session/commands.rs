@@ -12,7 +12,8 @@ use super::approvals::ApprovalInfo;
 use super::messages::{
     Accepted, ApprovalRequest, ApprovalWait, ArchiveAck, ArchiveRequest, CancelAck, CancelRequest,
     DrainRequest, EnqueueMode, EnqueueRejected, EnqueueReply, EnqueueTurn, QueryRequest,
-    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot, TurnInfo,
+    ResolveAck, ResolveReply, ResolveRequest, SessionCommandError, SessionSnapshot,
+    SetSessionModel, SetSessionModelReply, TurnInfo,
 };
 use super::state::QueuedTurn;
 use super::writer::EventDraft;
@@ -49,6 +50,17 @@ impl Message<EnqueueTurn> for SessionActor {
                 }),
             };
         }
+        // 单 turn 覆盖在入队时校验；真正的 provider 仍在 turn 启动时解析。
+        if let Some(model) = &msg.model
+            && self.providers.resolve(model).is_err()
+        {
+            return EnqueueReply {
+                result: Err(EnqueueRejected::ModelUnavailable(format!(
+                    "{}/{}",
+                    model.provider, model.model
+                ))),
+            };
+        }
 
         let interrupt = msg.mode == EnqueueMode::Interrupt;
         if interrupt {
@@ -59,6 +71,7 @@ impl Message<EnqueueTurn> for SessionActor {
         let queued = QueuedTurn {
             turn,
             input: msg.input.clone(),
+            model: msg.model.clone(),
         };
         let position = if interrupt {
             self.state.queue.push_front(queued);
@@ -191,6 +204,7 @@ impl Message<QueryRequest> for SessionActor {
             session_id: self.id.clone(),
             status: self.state.status,
             agent: self.agent.agent_ref(),
+            model: self.state.model.clone(),
             queue_len: self.state.queue.len(),
             active_turn: self.state.active.as_ref().map(|active| TurnInfo {
                 turn_id: active.turn.id().clone(),
@@ -201,6 +215,29 @@ impl Message<QueryRequest> for SessionActor {
             pending_approvals: self.approvals.pending(),
             last_seq: self.state.last_seq,
             drained: self.state.drained,
+        }
+    }
+}
+
+impl Message<SetSessionModel> for SessionActor {
+    type Reply = SetSessionModelReply;
+
+    async fn handle(
+        &mut self,
+        msg: SetSessionModel,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.providers.resolve(&msg.model).is_err() {
+            return SetSessionModelReply {
+                result: Err(SessionCommandError::Internal(format!(
+                    "model {}/{} is not available",
+                    msg.model.provider, msg.model.model
+                ))),
+            };
+        }
+        self.set_session_model(msg.model.clone());
+        SetSessionModelReply {
+            result: Ok(msg.model),
         }
     }
 }

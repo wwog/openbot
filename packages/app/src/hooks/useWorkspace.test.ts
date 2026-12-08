@@ -4,6 +4,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type {
+  ModelDefaultsWire,
   SessionInfoWire,
   WorkspaceClient,
 } from '../protocol/workspace';
@@ -34,9 +35,28 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
       workspace: '/tmp/ws',
       agent: 'coder/v1',
     }),
+    listProviders: async () => [],
+    saveProvider: async () => {
+      throw new Error('not used');
+    },
+    deleteProvider: async () => undefined,
+    listModels: async () => [],
+    getModelDefaults: async () => ({
+      default_model: null,
+      fast_model: null,
+    }),
+    saveModelDefaults: async (defaults: ModelDefaultsWire) => defaults,
+    discoverModels: async () => ({ models: [] }),
+    testModel: async () => ({ ok: true }),
+    ensureBotThread: async () => {
+      throw new Error('not used');
+    },
+    listBotThreadMessages: async () => [],
+    sendBotMessage: async () => undefined,
+    stopBotTurn: async () => undefined,
     createSession: async () => session('created'),
-    renameSession: async (id) => session(id),
-    createProject: async (name) => ({
+    renameSession: async (id: string) => session(id),
+    createProject: async (name: string) => ({
       id: 'proj',
       name,
       root_path: '/tmp/ws',
@@ -49,7 +69,7 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     resolveApproval: async () => undefined,
     subscribe: () => () => undefined,
     ...overrides,
-  };
+  } as unknown as WorkspaceClient;
 }
 
 describe('useWorkspace', () => {

@@ -1,12 +1,12 @@
-//! 服务器配置：只从环境变量读取，密钥只保存 env 变量名。
-//! 负责校验 bind/路径/模型参数；不读取密钥值，也不构造 provider。
+//! 服务器配置：bootstrap 环境变量 + `config.json`。
+//! 负责校验 bind/路径/agent 参数；模型由 models.json 注册表解析。
 //! 配置错误必须 fail fast，不能带着半套配置启动。
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use openbot_core::{ApprovalPolicy, McpServerRef, SandboxMode};
-use openbot_model::ModelProtocol;
+use openbot_gateway::config_store::{AppConfig, ConfigStore};
 
 /// 启动配置。
 #[derive(Clone, Debug)]
@@ -14,13 +14,12 @@ pub struct ServerConfig {
     pub bind: SocketAddr,
     pub data_dir: PathBuf,
     pub workspace: PathBuf,
+    /// config.json 路径；PUT /api/config 写入同一文件。
+    pub config_path: PathBuf,
+    /// models.json 路径；组合根据此创建 ModelRegistry。
+    pub models_path: PathBuf,
     pub agent_id: String,
     pub agent_version: u32,
-    pub model_provider: String,
-    pub model: String,
-    pub protocol: ModelProtocol,
-    pub base_url: String,
-    pub api_key_env: String,
     pub system_prompt: String,
     pub allowed_tools: Vec<String>,
     /// AgentSpec 的 MCP server 配置；密钥只存变量名。
@@ -54,7 +53,7 @@ pub struct ServerConfig {
     pub turn_timeout_ms: u64,
     pub approval_timeout_ms: u64,
     pub drain_timeout_ms: u64,
-    /// mock provider 的行为；仅 `OPENBOT_MODEL_PROVIDER=mock` 时使用。
+    /// mock provider 的行为；models.json 选择 provider `mock` 时使用。
     pub mock_mode: String,
     /// 可选 admin token；设置后 /admin/* 需要 Bearer。
     pub admin_token: Option<String>,
