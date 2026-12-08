@@ -45,9 +45,10 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
 
 - `cargo fmt --all --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过。
-- `cargo test --workspace`：529 passed（含 server/进程端到端、a2a、gateway、actors 子代理/用户输入、
-  seatbelt 写入边界、apply_patch 顺序/覆盖、工具 golden schema）。
-- 微基准（本机 release）：turn 全迁移 73.1 ns/op；事件 serde 往返 731.9 ns/op。
+- `cargo test --workspace`：全绿（含 M10 Bot registry/profile/chain/审批/UI e2e；server/进程端到端、
+  a2a、gateway、actors 子代理/用户输入、seatbelt 写入边界、apply_patch、工具 golden schema）。
+- 微基准（本机 release，最近一次）：turn 全迁移 50.1 ns/op；事件 serde 往返 752.4 ns/op
+  （多次运行有波动；未观察到稳定回归）。
 - 本机 HTTP 粗测：创建 session p99 1.23ms（60 次）；in-process `Accepted` p99 1.16ms（测试 `enqueue_accepted_p99_stays_within_memory_slo`）。
 - 未实现 `Strict` 模式（commit 后才 Accepted）；当前是 Balanced：Accepted 先于 durable commit。
 
@@ -439,7 +440,7 @@ M10.1 + M10.2 + M10.3 + M10.4 已完成：
 - 启动时播种默认 BotProfile（`OPENBOT_BOT_ID/NAME/SOUL/DESCRIPTION`）。
 - 旧 `BotSpec/emit_decision` 路由仍保留为 deprecated 兼容路径。
 
-M10 后置项（不阻塞 v1 退出）：
+M10 后续项（仍属 v1，不阻塞当前实现）：
 
 - BotThread durable 事件日志（当前线程消息由 ConversationStore 持久化；stop/tool 事件只在总线）。
 - Bot Profile 更新/版本 HTTP API（registry 已支持多版本，API 目前只创建 v1）。
@@ -474,7 +475,7 @@ M10 后置项（不阻塞 v1 退出）：
 | 归档 | 停止 actor + 写 `SessionArchived` | M4 drain/restore 与目录状态对齐 |
 | MCP 连接粒度 | 组合根启动期按默认 Agent 配置连接，进程内共享 | M6 后续加 per-session 隔离与 `McpScope` |
 | code mode 嵌套审批 | 一次 exec 批准覆盖 allowlist 内所有嵌套调用 | 后续接入逐工具审批与风险提示 |
-| Bot 仍是路由器 | 旧 `BotSpec` + `emit_decision` 路由仍保留；新 `ProfileBotActor`/Bot tab/审批中介已落地 | M10 后移除旧路由；后置项见 2.9 |
+| Bot 仍是路由器 | 旧 `BotSpec` + `emit_decision` 路由仍保留；新 `ProfileBotActor`/Bot tab/审批中介已落地 | M10 后移除旧路由；后续项见 2.9 |
 
 ## 4. 下一阶段
 
@@ -488,7 +489,7 @@ M10 后置项（不阻塞 v1 退出）：
 | M7 | codex 工具层对齐（已完成）：exec_command/write_stdin、freeform apply_patch、plan/view_image、子代理、权限、seatbelt/bwrap、codex prompt | 工具 schema golden、沙箱写入边界、子代理真实 session + 深度门禁 |
 | M8 | 依赖替换（已完成）：MCP→rmcp 3.12、A2A→a2a-lf 1.0、apply_patch 算法抄 codex、pty/uuid/serde_yaml/base64/subtle/head-tail 替换、grok retry 退避 | 全量 fmt/clippy/test 通过；A2A v1 wire golden、apply_patch 宽容匹配/混合行尾、重试 Retry-After |
 | M9 | 平台沙箱 crate + 命令安全白名单 + SQLite 目录（已完成本机部分）：sandbox-mac/linux/win、is_known_safe_command、sessions/projects 表与 API | macOS 真实 seatbelt 用例通过；Linux/Windows target check 通过；SQLite 并发/重启用例通过；Windows PTY/网络 allowlist 边界显式记录 |
-| M10 | Bot 主体化（M10.0–M10.5 已落地）：BotProfile/Registry、Profile Bot 只读 turn、Bot-to-bot/链级限制、Session owner/Template/Bot 级审批、Bot tab UI | 创建/读取/调度/权限/层级/UI 已可跑；后置项见 2.9 |
+| M10 | Bot 主体化（M10.0–M10.5 已落地）：BotProfile/Registry、Profile Bot 只读 turn、Bot-to-bot/链级限制、Session owner/Template/Bot 级审批、Bot tab UI | 创建/读取/调度/权限/层级/UI 已可跑；后续项见 2.9 |
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 
@@ -506,7 +507,7 @@ Tailwind CSS 4 + Storybook 11，`packages/app` 仍是 React 宿主占位。
 3. **多租户**：v1 是否只做单租户 + 预留字段？
 4. **Code mode 信任级别**：模型生成脚本默认 in-process 还是 subprocess？
 5. **Agent 升级 UX**：active session 是否允许显式升级，还是只能新 Session？
-6. **远程放置**：v1 已支持显式 placement；自动选择/迁移是否进入 v2？
+6. **远程放置**：v1 已支持显式 placement；自动选择/迁移是否在当前 v1 做？
 7. **Prompt 对齐粒度**：逐字复制 codex 提示词，还是按模型族重写？
 8. **Bot 向量后端**：embedding/索引依赖选型（sqlite-vec/usearch/外部服务）？先做可插拔接口。
 9. **Bot Profile 升级**：active BotThread 固定版本，还是允许显式升级？当前默认固定。

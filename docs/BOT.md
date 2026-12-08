@@ -548,37 +548,41 @@ crates/openbot-store/src/bot_thread.rs
   [待补] BotThreadStore/事件日志 + seq
 
 crates/openbot-actors/src/bot/profile/
-  actor.rs        (bot_id, thread_id) mailbox / 调度 / stop
+  actor.rs        (bot_id, thread_id) mailbox / 调度 / stop / parent_stopped
   worker.rs       BotTurn 执行（只读工具循环）
-  context.rs      soul/发现卡/记忆/最近 Session 的采样
-  tools.rs        bot_search/session_search/remember/dispatch_session/send_bot_message
-  messages.rs     Ingest/Stop/Derived/WorkerDone
+  context.rs      soul/发现卡/记忆/最近 Session/pending approvals 的采样
+  tools.rs        bot_search/session_search/remember/dispatch_session/
+                  send_bot_message/session_approvals/resolve_session_approval
+  chain.rs        ChainEnvelope / BotIntent / hops-turns-fanout-cost-deadline
+  messages.rs     Ingest/Stop/Derived/WorkerDone/ParentStopped
   bus.rs          ProfileBotEvent
 
 crates/openbot-actors/src/supervisor*.rs
   EnsureProfileBot、ProfileBotActor 缓存、SupervisorBotMessenger、
-  SupervisorBotServices.cancel
-  [待补] List/Get/Delete BotProfile、Session owner 类型化元数据、SessionTemplate 完整装配
+  SupervisorBotServices（cancel/query/resolve/list_owned/agent spec/register）、
+  SessionOwner、SessionTemplate 派生 Agent 注册
 
 crates/openbot-gateway/src/routes/bots.rs
   Bot CRUD/列表/读取/发现卡/记忆
 crates/openbot-gateway/src/routes/bot_threads.rs
   线程消息/SSE/stop
+crates/openbot-gateway/src/ui.html
+  Sessions/Bots tabs、Bot 创建/对话/工具卡/停止/记忆
 
 crates/openbot-server/src/providers.rs
-  [待补] 默认 BotProfile 构造/加载；SessionTemplate 装配
+  默认 BotProfile 构造/播种；SessionTemplate 派生 Agent 在 actors/bot/profile/tools.rs 装配
 ```
 
 ## 13. 实现切片
 
 | 切片 | 交付 | 退出条件 |
 |---|---|---|
-| M10.0 | 本文 + ARCHITECTURE 摘要 + roadmap | 文档交叉一致；旧 Bot 表述清理 |
-| M10.1 | Profile/Registry/SQLite v2/CRUD/发现卡/层级可见性 | 创建→重启→读取；409 冲突；过滤正确 |
-| M10.2 | BotTurn 调度/只读工具/记忆/stop | 脚本模型跑通；只读边界；stop 生效；p99 不退化 |
-| M10.3 | Bot-to-bot/链级限制/发现搜索 | level/visibility 强制；链上限；parent_stopped |
-| M10.4 | Session owner/template/审批中介 | owner 持久化；审批链路；原审批不回归 |
-| M10.5 | Gateway/UI/e2e | 创建/读取/对话/停止/层级可见性 |
+| M10.0 ✅ | 本文 + ARCHITECTURE 摘要 + roadmap | 文档交叉一致；旧 Bot 表述清理 |
+| M10.1 ✅ | Profile/Registry/SQLite v2/CRUD/发现卡/层级可见性 | 创建→重启→读取；409 冲突；过滤正确 |
+| M10.2 ✅ | BotTurn 调度/只读工具/记忆/stop | 脚本模型跑通；只读边界；stop 生效；p99 不退化 |
+| M10.3 ✅ | Bot-to-bot/链级限制/发现搜索 | level/visibility 强制；链上限；parent_stopped |
+| M10.4 ✅ | Session owner/template/审批中介 | owner 持久化；审批链路；原审批不回归 |
+| M10.5 ✅ | Gateway/UI/e2e | 创建/读取/对话/停止/层级可见性 |
 
 ## 14. 开放问题
 

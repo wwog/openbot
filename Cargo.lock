@@ -3517,7 +3517,7 @@ dependencies = [
  "futures-util",
  "headless_chrome",
  "kameo",
- "nix 0.30.1",
+ "nix 0.32.0",
  "openbot-a2a",
  "openbot-actors",
  "openbot-core",
@@ -3595,7 +3595,7 @@ dependencies = [
  "httparse",
  "infer",
  "libc",
- "nix 0.30.1",
+ "nix 0.32.0",
  "openbot-core",
  "openbot-model",
  "openbot-sandbox-linux",
@@ -5397,13 +5397,12 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter"
-version = "0.25.10"
+version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78f873475d258561b06f1c595d93308a7ed124d9977cb26b148c2084a4a3cc87"
+checksum = "37b2bed8f39a73439f3b0b7ed8f452be5d2911b5e9da69d352ef113bb7448fb8"
 dependencies = [
  "cc",
  "regex",
- "regex-syntax",
  "serde_json",
  "streaming-iterator",
  "tree-sitter-language",
