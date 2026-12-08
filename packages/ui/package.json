@@ -9,7 +9,7 @@
   },
   "scripts": {
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build",
+    "build-storybook": "node scripts/prepare-storybook.mjs && storybook build",
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {

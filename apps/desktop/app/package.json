@@ -1,0 +1,7 @@
+{
+  "name": "openbot-desktop-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenBot Electron shell entry; contains no business logic",
+  "main": "./main/index.js"
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@openbot/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenBot Electron shell: window, lifecycle, IPC forwarding only",
+  "scripts": {
+    "start": "pnpm build:preload && concurrently -k \"pnpm renderer:dev\" \"pnpm wait:renderer && pnpm main:dev\"",
+    "renderer:dev": "cross-env NODE_ENV=development vite --config vite.renderer.config.ts",
+    "wait:renderer": "node scripts/wait-for-renderer.mjs",
+    "main:dev": "cross-env NODE_ENV=development NODE_OPTIONS=\"--import tsx\" electron ./main/index.ts",
+    "build:preload": "rsbuild build -c rsbuild.preload.config.ts",
+    "build": "rsbuild build -c rsbuild.main.config.ts && pnpm build:preload && vite build --config vite.renderer.config.ts",
+    "package:pack": "electron-builder build -c ./build.config.json --dir",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@rsbuild/core": "2.3.8",
+    "@types/node": "26.6.11",
+    "@vitejs/plugin-react": "6.3.1",
+    "concurrently": "10.1.0",
+    "cross-env": "10.1.0",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

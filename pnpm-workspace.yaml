@@ -1,7 +1,13 @@
 packages:
   - "packages/ui"
   - "packages/app"
+  - "apps/desktop"
 
 # Storybook 的 Vite builder 依赖 esbuild 的平台二进制，安装脚本必须放行。
+# Electron 的 postinstall 负责下载运行时二进制，同样需要放行。
 allowBuilds:
   esbuild: true
+  electron: true
+  electron-winstaller: true
+  core-js: true
+  "@biomejs/biome": true

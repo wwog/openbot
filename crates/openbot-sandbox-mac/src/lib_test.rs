@@ -25,6 +25,42 @@ fn profile(mode: SandboxMode) -> SecurityProfile {
     }
 }
 
+/// 当前进程能否真的 apply seatbelt 策略；与 policy 内容无关，只测能力。
+#[cfg(target_os = "macos")]
+fn sandbox_apply_allowed() -> bool {
+    std::process::Command::new(SEATBELT_EXECUTABLE)
+        .args(["-p", "(version 1)(allow default)", "--", "/usr/bin/true"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// 真实边界用例只在能 apply 的环境运行；不可用时显式留证，不假装通过也不误报 bug。
+#[cfg(target_os = "macos")]
+fn require_seatbelt_apply(test: &str) -> bool {
+    if sandbox_apply_allowed() {
+        return true;
+    }
+    eprintln!("SKIP {test}: sandbox-exec apply is not permitted in this environment");
+    false
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn availability_never_claims_a_backend_that_cannot_apply() {
+    let can_apply = sandbox_apply_allowed();
+    let reported = availability();
+    assert_eq!(
+        reported.available, can_apply,
+        "availability() must reflect real apply capability, not just file existence"
+    );
+    if !can_apply {
+        assert!(
+            reported.reason.is_some(),
+            "an unavailable backend must carry a diagnostic reason"
+        );
+    }
+}
+
 #[test]
 fn backend_name_is_stable() {
     assert_eq!(backend(), SandboxType::MacosSeatbelt);
@@ -113,6 +149,9 @@ fn relative_glob_is_anchored_to_any_depth() {
 #[cfg(target_os = "macos")]
 #[test]
 fn seatbelt_blocks_writes_outside_workspace() {
+    if !require_seatbelt_apply("seatbelt_blocks_writes_outside_workspace") {
+        return;
+    }
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().canonicalize().unwrap();
     let inside = cwd.join("inside.txt");
@@ -146,6 +185,9 @@ fn seatbelt_blocks_writes_outside_workspace() {
 #[cfg(target_os = "macos")]
 #[test]
 fn seatbelt_allows_read_but_denies_unreadable_glob() {
+    if !require_seatbelt_apply("seatbelt_allows_read_but_denies_unreadable_glob") {
+        return;
+    }
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().canonicalize().unwrap();
     let secret = cwd.join("secret.env");

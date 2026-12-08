@@ -33,16 +33,77 @@ pub fn backend() -> SandboxType {
     SandboxType::MacosSeatbelt
 }
 
-/// `sandbox-exec` 是否存在且可执行。
+/// 探测结果按进程缓存；每次 availability() 都启动 sandbox-exec 会拖慢组合根启动。
+#[cfg(target_os = "macos")]
+struct ApplyProbe {
+    ok: bool,
+    reason: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+static APPLY_PROBE: std::sync::OnceLock<ApplyProbe> = std::sync::OnceLock::new();
+
+/// 只探测「能否 apply」，不探测策略语义：进程缺少 entitlement 时，
+/// `/usr/bin/sandbox-exec` 存在也会以 `sandbox_apply: Operation not permitted` 退出。
+/// 若只看文件存在，组合根会误以为沙箱可用，直到真正执行命令才失败。
+#[cfg(target_os = "macos")]
+fn apply_probe() -> &'static ApplyProbe {
+    APPLY_PROBE.get_or_init(|| {
+        if !Path::new(SEATBELT_EXECUTABLE).is_file() {
+            return ApplyProbe {
+                ok: false,
+                reason: Some(format!("{SEATBELT_EXECUTABLE} is missing")),
+            };
+        }
+        match std::process::Command::new(SEATBELT_EXECUTABLE)
+            .args(["-p", "(version 1)(allow default)", "--", "/usr/bin/true"])
+            .output()
+        {
+            Ok(output) if output.status.success() => ApplyProbe {
+                ok: true,
+                reason: None,
+            },
+            Ok(output) => ApplyProbe {
+                ok: false,
+                reason: Some(format!(
+                    "{SEATBELT_EXECUTABLE} cannot apply a seatbelt profile: {}",
+                    probe_diagnostic(&output.stderr)
+                )),
+            },
+            Err(error) => ApplyProbe {
+                ok: false,
+                reason: Some(format!("{SEATBELT_EXECUTABLE} probe failed: {error}")),
+            },
+        }
+    })
+}
+
+/// stderr 只取首行并截断，避免把平台诊断原文带进对外错误与指标标签。
+#[cfg(target_os = "macos")]
+fn probe_diagnostic(stderr: &[u8]) -> String {
+    let line = String::from_utf8_lossy(stderr)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if line.is_empty() {
+        "no diagnostic".to_owned()
+    } else {
+        line.chars().take(160).collect()
+    }
+}
+
+/// `sandbox-exec` 是否存在且当前进程能否真正 apply 策略。
 #[must_use]
 pub fn availability() -> SandboxAvailability {
     #[cfg(target_os = "macos")]
     {
-        let available = Path::new(SEATBELT_EXECUTABLE).is_file();
+        let probe = apply_probe();
         SandboxAvailability {
             backend: backend(),
-            available,
-            reason: (!available).then(|| format!("{SEATBELT_EXECUTABLE} is missing")),
+            available: probe.ok,
+            reason: probe.reason.clone(),
         }
     }
     #[cfg(not(target_os = "macos"))]

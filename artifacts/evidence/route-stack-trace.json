@@ -1,0 +1,23 @@
+{
+  "environment": "Chrome headless (--disable-gpu), CDP",
+  "screenshots": [
+    "/Users/user/projects/openbot/artifacts/evidence/openbot-1440.png",
+    "/Users/user/projects/openbot/artifacts/evidence/openbot-375.png",
+    "/Users/user/projects/openbot/artifacts/evidence/openbot-375-root.png"
+  ],
+  "widths": [
+    1440,
+    375
+  ],
+  "trace": {
+    "iterations": 100,
+    "frames": 254,
+    "p50": 16.7,
+    "p99": 16.8,
+    "max": 16.8,
+    "framesOver16_7ms": 67,
+    "framesOver33_4ms": 0,
+    "framesOver50ms": 0
+  },
+  "caveat": "headless rAF 是相对回归基线，不代表真实设备合成器帧率"
+}

@@ -17,6 +17,59 @@ fn parse(output: &ToolOutput) -> serde_json::Value {
     serde_json::from_str(&output.text_content()).expect("json output")
 }
 
+/// 真实 seatbelt 边界用例只在能 apply 策略的环境运行。
+/// 复用 sandbox-mac 的缓存探针，避免每个 crate 各启动一次 sandbox-exec。
+#[cfg(target_os = "macos")]
+fn require_seatbelt_apply(test: &str) -> bool {
+    let status = openbot_sandbox_mac::availability();
+    if status.available {
+        return true;
+    }
+    eprintln!(
+        "SKIP {test}: {}",
+        status
+            .reason
+            .as_deref()
+            .unwrap_or("seatbelt cannot apply a profile")
+    );
+    false
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn workspace_write_fails_closed_when_seatbelt_cannot_apply() {
+    // 前置条件：当前进程无权 apply seatbelt。后端可用时本用例 SKIP，
+    // 「workspace 内可写」由 workspace_write_* 三个用例覆盖，不假装通过。
+    if openbot_sandbox_mac::availability().available {
+        eprintln!(
+            "SKIP workspace_write_fails_closed_when_seatbelt_cannot_apply: backend can apply"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path()).with_security(SecurityProfile {
+        sandbox: SandboxMode::WorkspaceWrite,
+        ..SecurityProfile::default()
+    });
+    let output = ExecCommandTool::new()
+        .execute(
+            ctx,
+            json!({ "cmd": "echo hi > allowed.txt", "yield_time_ms": 5000 }),
+        )
+        .await
+        .expect("must return a structured result");
+    assert!(output.is_error, "unavailable backend must fail closed");
+    assert!(
+        !dir.path().join("allowed.txt").exists(),
+        "no side effects when the sandbox cannot apply"
+    );
+    let value = parse(&output);
+    assert!(
+        value["sandbox_denied"].is_string(),
+        "caller must see an explicit denial marker"
+    );
+}
+
 #[tokio::test]
 async fn exec_command_returns_output_and_exit_code() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -119,6 +172,9 @@ async fn exec_command_times_out_into_session_id() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn workspace_write_allows_cwd_and_blocks_home() {
+    if !require_seatbelt_apply("workspace_write_allows_cwd_and_blocks_home") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = ToolContext::new(dir.path()).with_security(SecurityProfile {
         sandbox: SandboxMode::WorkspaceWrite,
@@ -194,6 +250,9 @@ async fn session_ids_are_scoped_per_conversation() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn workspace_write_can_run_cargo_version() {
+    if !require_seatbelt_apply("workspace_write_can_run_cargo_version") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = ToolContext::new(dir.path()).with_security(SecurityProfile {
         sandbox: SandboxMode::WorkspaceWrite,
@@ -219,6 +278,9 @@ async fn workspace_write_can_run_cargo_version() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn allowlisted_network_goes_through_proxy() {
+    if !require_seatbelt_apply("allowlisted_network_goes_through_proxy") {
+        return;
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

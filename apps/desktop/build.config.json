@@ -1,0 +1,20 @@
+{
+  "productName": "OpenBot",
+  "appId": "cn.openbot.desktop",
+  "npmRebuild": false,
+  "files": ["main/**/*", "preload/**/*", "renderer/**/*", "package.json"],
+  "directories": {
+    "app": "app",
+    "output": "release",
+    "buildResources": "assets"
+  },
+  "asar": false,
+  "mac": {
+    "target": { "target": "default", "arch": ["arm64"] },
+    "hardenedRuntime": false,
+    "entitlements": "entitlements.mac.plist",
+    "entitlementsInherit": "entitlements.mac.plist"
+  },
+  "win": { "target": ["dir"] },
+  "linux": { "target": ["dir"] }
+}
