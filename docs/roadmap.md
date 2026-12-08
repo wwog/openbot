@@ -14,7 +14,7 @@ M0 + M1 + M2 + M3 + M4 + M5 + M6 + M7 + M8 + M9 已落地；M10（Bot 主体化�
   `exec_command`/`write_stdin`/`apply_patch`/`update_plan`/`view_image`/子代理/权限；
   平台沙箱 crate（macOS Seatbelt / Linux bwrap+Landlock / Windows MXC+AppContainer）与 codex 命令安全白名单。
 - `openbot-actors`：Supervisor、AgentActor、SessionActor、SessionWriter、TurnWorker、审批 resolver、恢复。
-- `openbot-gateway`：HTTP + SSE + 内嵌最小 UI；`id=seq`、`Last-Event-ID`、lagged 断开回放。
+- `openbot-gateway`：HTTP + SSE API 边缘（不再内嵌 HTML，根路径 404）；`id=seq`、`Last-Event-ID`、lagged 断开回放。
 - `openbot-server`：组合根、env 配置、bin。
 - `openbot-testkit`：脚本化模型（文本、工具、挂起、流错误、preflight 错误、panic）。
 - Bot（M2）：`BotSpec/BotDecision`、`ConversationStore/BindingStore`（内存+文件）、
@@ -515,10 +515,11 @@ M10 后续项（仍属 v1，不阻塞当前实现）：
 
 不跳阶段：M4 之前不做 M5；单机数据面不稳定不做分布式。
 
-前端：服务端当前内嵌原生 HTML UI（会话列表、流式对话、审批、详情），并由
-`openbot-server/tests/ui_browser_e2e.rs` 用真实 Chrome 验证；根目录 `package.json` +
-`pnpm-workspace.yaml` 管理组件库 workspace，`packages/ui` 采用 React 19 + Vite 8 +
-Tailwind CSS 4 + Storybook 11，`packages/app` 仍是 React 宿主占位。
+前端：服务端只提供 HTTP/SSE API，不再内嵌 HTML，根路径返回 404。默认 UI 是
+`packages/app`（React 19 应用层：协议交互 + Hook + 数据传递）+ `packages/ui`
+（组件层，每个组件有 Story；React 19 / Vite 8 / Tailwind 4 / Storybook 11），
+由 `apps/desktop` Electron 外壳加载，渲染层用 Vite 8 构建。分层门禁见
+`scripts/check-architecture.mjs`，浏览器证据见 `docs/verification/2026-12-08.md`。
 
 ## 5. 开放问题
 

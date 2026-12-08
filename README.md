@@ -47,8 +47,8 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
   kameo remote wire actor（`openbot.node`）与 `KameoNodePeer`；`RegisterNode` + `EnsureSessionOnNode`
   支持显式指定远端节点创建 session（client_key 幂等，归档发送 StopSession）；远端 session 的
   enqueue/cancel/审批/查询经 `SessionHandle` 代理，durable 事件与摘要状态镜像回本地供 gateway/A2A 读取。
-- `openbot-gateway`：HTTP + SSE + 内嵌 UI；Sessions/Bots 两个 tab：会话列表/新建、流式对话、
-  工具卡、审批允许/拒绝、Bot 创建/只读对话/停止/记忆；`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
+- `openbot-gateway`：HTTP + SSE API 边缘；`id=seq`、`Last-Event-ID` 重连、lagged 断开回放。
+  不提供页面，根路径返回 404；默认 UI 由 `packages/app` + `packages/ui` 提供。
 - `openbot-server`：组合根与可执行入口。
 - `openbot-testkit`：脚本化模型流（含挂起、错误、panic）。
 
@@ -56,9 +56,12 @@ Actor 编排的 Rust Agent SDK：模型协议复用 grok-build，工具对齐 co
 
 ```bash
 cp .env.example .env   # 或直接设置 DEEPSEEK_API_KEY
-cargo run -p openbot-server
-# 打开 http://127.0.0.1:8787
+cargo run -p openbot-server       # 只提供 HTTP/SSE API，根路径不返回页面
+pnpm install && pnpm start         # 默认 UI：Electron + React（packages/app）
 ```
+
+默认 UI 由 `packages/app`（应用层）+ `packages/ui`（组件/Story）构成，经 `apps/desktop`
+Electron 外壳加载；服务端 `http://127.0.0.1:8787` 只暴露 API/SSE，不再内嵌 HTML。
 
 常用环境变量：
 
@@ -188,12 +191,13 @@ tools.register(openbot_skills::load_skill_tool(index))?;
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-# 真实浏览器 UI e2e（本机 Chrome；OPENBOT_CHROME_BIN 可覆盖路径）
-cargo test -p openbot-server --test ui_browser_e2e
+pnpm check:architecture && pnpm test:frontend && pnpm build
 cargo run --release -p openbot-core --example bench
 ```
 
 ## HTTP / SSE
+
+根路径 `/` 不提供 HTML（默认 UI 见 `packages/app`）；以下为服务端全部对外入口。
 
 ```text
 POST   /api/sessions                                 创建/复用会话

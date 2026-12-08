@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Composition root and binaries for OpenBot"
+# 两个 bin（server / supervisord）时 cargo run 无法自行选择；默认入口必须是 server，
+# 否则 README 的 `cargo run -p openbot-server` 会失败。supervisord 仍用 --bin 指定。
+default-run = "openbot-server"
 
 [dependencies]
 openbot-a2a = { workspace = true }
@@ -39,7 +42,6 @@ openbot-sandbox-win = { workspace = true, features = ["mxc"] }
 
 [dev-dependencies]
 futures-util = { workspace = true }
-headless_chrome = "1.0"
 openbot-testkit = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tempfile = "3"

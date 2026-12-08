@@ -587,8 +587,10 @@ crates/openbot-gateway/src/routes/bots.rs
   Bot CRUD/列表/读取/发现卡/记忆
 crates/openbot-gateway/src/routes/bot_threads.rs
   线程消息/SSE/stop
-crates/openbot-gateway/src/ui.html
-  Sessions/Bots tabs、Bot 创建/对话/工具卡/停止/记忆
+packages/app + packages/ui
+  默认 UI（React 应用层 + 组件/Story）：路由栈、会话/消息/审批展示
+apps/desktop
+  Electron 外壳（窗口/生命周期/IPC 转发），加载 packages/app 产物
 
 crates/openbot-server/src/providers.rs
   默认 BotProfile 构造/播种；SessionTemplate 派生 Agent 在 actors/bot/profile/tools.rs 装配

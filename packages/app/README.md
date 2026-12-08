@@ -1,8 +1,20 @@
-# app
+# @openbot/app
 
-OpenBot Web UI 的 React 宿主占位目录。
+OpenBot 的默认 UI（应用层）：React 19 + TypeScript，只负责协议交互、Hook 业务逻辑与渲染数据传递。
 
-当前可用的 UI 由 `crates/openbot-gateway/src/ui.html` 直接提供（会话列表、流式对话、
-工具审批、会话详情），并由 `openbot-server/tests/ui_browser_e2e.rs` 做真实 Chrome 验证。
-后续把该界面迁移到 Vite + React
-Base 的样式随包内入口自动注入，无需单独引入 CSS。
+- 组件层在 `packages/ui`（纯展示组件 + 对应 Story），样式集中在 `packages/ui/src/styles.css`。
+- 业务逻辑在 `src/hooks`（每个 Hook 有测试），协议交互只在 `src/protocol/server.ts`。
+- Electron 外壳在 `apps/desktop`：主进程管理窗口/生命周期，preload 只暴露服务端地址。
+- 服务端 `cargo run -p openbot-server` 只提供 HTTP/SSE API，不返回 HTML 页面。
+
+```bash
+pnpm install
+cargo run -p openbot-server       # 另一个终端：API/SSE，默认 127.0.0.1:8787
+pnpm start                        # Electron dev（Vite :3000）
+pnpm build                        # 产物 apps/desktop/app/renderer
+pnpm check:architecture           # 分层门禁
+pnpm test:frontend                # Hook 测试
+```
+
+浏览器证据与验收输出见 `docs/verification/2026-12-08.md`。
+

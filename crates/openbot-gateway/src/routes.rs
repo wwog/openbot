@@ -1,12 +1,13 @@
-//! HTTP 路由：session 创建/查询、消息、取消、审批、SSE、最小 UI。
+//! HTTP 路由：session 创建/查询、消息、取消、审批、SSE。
 //! 只做参数校验和错误映射；命令转发给 Supervisor/SessionActor。
+//! 不提供页面：默认 UI 由 packages/app 独立提供，根路径不再返回 HTML。
 
 use std::path::PathBuf;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use openbot_actors::bot::{BotRejected, Ingest};
@@ -30,7 +31,6 @@ use subtle::ConstantTimeEq;
 use crate::error::ApiError;
 use crate::sse;
 use crate::state::GatewayState;
-use crate::ui::UI_HTML;
 
 #[path = "routes/projects.rs"]
 mod projects;
@@ -56,7 +56,6 @@ const MAX_PROJECT_NAME_CHARS: usize = 80;
 /// 组装网关 Router。
 pub fn router(state: GatewayState) -> Router {
     Router::new()
-        .route("/", get(index))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/api/sessions", get(list_sessions).post(create_session))
@@ -221,10 +220,6 @@ pub struct EventsQuery {
 pub struct CreateSessionResponse {
     #[serde(flatten)]
     pub session: SessionInfo,
-}
-
-async fn index() -> Html<&'static str> {
-    Html(UI_HTML)
 }
 
 async fn health() -> &'static str {

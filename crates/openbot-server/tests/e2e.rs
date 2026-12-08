@@ -212,15 +212,16 @@ async fn http_session_message_and_sse_reconnect() {
     .await;
     let client = reqwest::Client::new();
 
-    let ui = client
+    let root = client
         .get(url(&server, "/"))
         .send()
         .await
-        .expect("ui")
-        .text()
-        .await
-        .expect("ui text");
-    assert!(ui.contains("OpenBot"));
+        .expect("root");
+    assert_eq!(
+        root.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "server must not serve an embedded UI"
+    );
 
     let session = create_session(&client, &server).await;
     let mut rx = server.bus.subscribe();
@@ -299,7 +300,7 @@ async fn cancel_over_http_stops_a_hanging_model() {
 }
 
 #[tokio::test]
-async fn ui_page_and_session_api_expose_the_browser_contract() {
+async fn session_api_exposes_the_frontend_contract() {
     let dir = tempfile::tempdir().expect("tempdir");
     let server = start(
         Arc::new(MemorySessionLog::new()),
@@ -311,25 +312,17 @@ async fn ui_page_and_session_api_expose_the_browser_contract() {
     .await;
     let client = reqwest::Client::new();
 
-    let html = client
+    // 默认 UI 已移到 packages/app；服务端根路径必须只留给 API/SSE。
+    let root = client
         .get(url(&server, "/"))
         .send()
         .await
-        .expect("ui page")
-        .text()
-        .await
-        .expect("html");
-    for needle in [
-        "data-testid=\"session-list\"",
-        "data-testid=\"message-input\"",
-        "data-testid=\"send-button\"",
-        "approve-button",
-        "data-testid=\"session-details\"",
-        "id=\"details-dialog\"",
-        "id=\"messages\"",
-    ] {
-        assert!(html.contains(needle), "UI contract missing {needle}");
-    }
+        .expect("root");
+    assert_eq!(
+        root.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "root must not serve the removed embedded UI"
+    );
 
     let session = create_session(&client, &server).await;
     let sessions: Value = client
