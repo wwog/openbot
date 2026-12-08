@@ -71,6 +71,27 @@
   white-space: nowrap;
 }
 
+.cx-approval__answer {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% - 30px);
+  margin: 0 15px 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--cx-border-soft);
+  border-radius: var(--cx-radius-sm);
+  background: var(--cx-code-bg);
+  color: var(--cx-text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.cx-approval__answer:focus {
+  border-color: color-mix(in srgb, var(--cx-accent) 55%, var(--cx-border-soft));
+  outline: none;
+}
+
 .cx-approval__actions {
   display: flex;
   flex-wrap: wrap;

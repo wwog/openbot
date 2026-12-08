@@ -330,12 +330,14 @@ M6 已知边界（不阻塞下一阶段）：
   `SessionSpec.metadata` 携带 parent/depth，`AgentLimits.max_spawn_depth` 默认 1；
   `wait_agent` 从 child SessionLog 读取终态和 final message。
 - `request_user_input` 复用审批通道：一次审批承载 1–3 个问题，`reason` 承载回答；
-  审批卡新增回答输入框。
+  审批卡新增回答输入框；Codroid 三栏 UI 中同样按 `tool_name` 渲染必填回答框，
+  空答案不能提交，答案经 `resolveApproval(reason)` 回填。
 - 系统提示词：`openbot-server/src/prompts/codex_default.md` 逐字复用 codex default；
   sandbox/approval 文本按 codex permissions 模板组合。
 - 测试：exec_command 输出/退出码/中断续接/取消、seatbelt 写入边界、apply_patch 覆盖/顺序、
   工具 golden schema、子代理真实 child session + 深度门禁、request_user_input 回答回填、
-  prompt 组合。
+  prompt 组合；seatbelt 拒绝同时识别 EPERM（Operation not permitted）与 EACCES（Permission denied），
+  覆盖“新建文件被拒”的平台差异。
 
 M7 已知边界：
 

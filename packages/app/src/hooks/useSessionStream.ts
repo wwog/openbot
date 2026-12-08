@@ -22,7 +22,11 @@ export interface SessionStreamState {
   error: string | null;
   send: (text: string) => Promise<boolean>;
   cancel: () => Promise<void>;
-  approve: (approvalId: string, decision: 'approve' | 'deny') => Promise<void>;
+  approve: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ) => Promise<void>;
   retry: (message: AgentMessageView) => Promise<boolean>;
 }
 
@@ -116,10 +120,10 @@ export function useSessionStream(
   }, [client, sessionId]);
 
   const approve = useCallback(
-    async (approvalId: string, decision: 'approve' | 'deny') => {
+    async (approvalId: string, decision: 'approve' | 'deny', reason?: string) => {
       if (!client || !sessionId) return;
       try {
-        await client.resolveApproval(sessionId, approvalId, decision);
+        await client.resolveApproval(sessionId, approvalId, decision, reason);
       } catch (failure) {
         setError(failure instanceof Error ? failure.message : '审批失败');
       }

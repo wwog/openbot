@@ -1,6 +1,6 @@
-// 左侧工作区导航：会话（Bot / 自由会话）、项目、设置三栏。
-// 只渲染列表与选中态；数据加载在 useWorkspace，路由在 App。
-// 不负责消息流，也不直接调用协议。
+// 左侧工作区导航：机器人（Bot / 自由会话）、项目、设置三栏。
+// 设置栏内再分供应商 / 归档 / 关于；只渲染列表与选中态。
+// 数据加载在 useWorkspace，路由在 App；不负责消息流，也不直接调用协议。
 
 import { Fragment, useMemo } from 'react';
 import {
@@ -9,33 +9,35 @@ import {
   type AgentProjectView,
   type AgentSessionView,
 } from '@openbot/ui';
+import type { SettingsSection } from './SettingsPage';
 
 export type WorkspaceTab = 'chats' | 'projects' | 'settings';
 
 export interface WorkspaceSidebarProps {
   tab: WorkspaceTab;
-  apiBase: string;
   bots: AgentBotView[];
   projects: AgentProjectView[];
   sessions: AgentSessionView[];
   activeBotId?: string;
   activeProjectId?: string;
   activeSessionId?: string;
+  settingsSection: SettingsSection;
   onTabChange: (tab: WorkspaceTab) => void;
   onSelectBot: (bot: AgentBotView) => void;
   onSelectProject: (project: AgentProjectView) => void;
   onSelectSession: (session: AgentSessionView) => void;
+  onSelectSettings: (section: SettingsSection) => void;
   onNewSession: () => void;
 }
 
 const NAV_ITEMS = [
-  { id: 'chats', label: '会话', icon: 'chat' as const },
+  { id: 'chats', label: '机器人', icon: 'chat' as const },
   { id: 'projects', label: '项目', icon: 'folder' as const },
   { id: 'settings', label: '设置', icon: 'settings' as const },
 ];
 
 const TITLES: Record<WorkspaceTab, string> = {
-  chats: '会话',
+  chats: '机器人',
   projects: '项目',
   settings: '设置',
 };
@@ -160,11 +162,29 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         ) : null}
 
         {tab === 'settings' ? (
-          <div className="ob-sidebarHint">
-            <p>服务器</p>
-            <code>{props.apiBase}</code>
-            <p>会话 {sessions.length} · 项目 {projects.length} · 机器人 {bots.length}</p>
-          </div>
+          <>
+            <Codroid.SettingsRow
+              label="供应商"
+              icon={<Codroid.CubeIcon size={14} />}
+              selected={props.settingsSection === 'providers'}
+              chevron={false}
+              onClick={() => props.onSelectSettings('providers')}
+            />
+            <Codroid.SettingsRow
+              label="归档"
+              icon={<Codroid.ArchiveIcon size={14} />}
+              selected={props.settingsSection === 'archived'}
+              chevron={false}
+              onClick={() => props.onSelectSettings('archived')}
+            />
+            <Codroid.SettingsRow
+              label="关于"
+              icon={<Codroid.InfoIcon size={14} />}
+              selected={props.settingsSection === 'about'}
+              chevron={false}
+              onClick={() => props.onSelectSettings('about')}
+            />
+          </>
         ) : null}
       </div>
     </Codroid.SidebarFrame>

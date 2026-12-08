@@ -20,7 +20,7 @@ export interface ChatPageProps {
   onDraftChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onStop: () => void;
-  onApprove: (approval: AgentApprovalView) => void;
+  onApprove: (approval: AgentApprovalView, answer?: string) => void;
   onDeny: (approval: AgentApprovalView) => void;
   onRetry: (message: AgentMessageView) => void;
   resetKey: string;
@@ -30,12 +30,16 @@ export function ChatPage(props: ChatPageProps) {
   const last = props.messages.at(-1);
   const typing = props.busy && (!last || last.role !== 'assistant' || !last.content);
 
-  const handleApprove = (approval: AgentApprovalView, option?: AgentApprovalOptionView) => {
+  const handleApprove = (
+    approval: AgentApprovalView,
+    option?: AgentApprovalOptionView,
+    answer?: string,
+  ) => {
     if (option === 'deny') {
       props.onDeny(approval);
       return;
     }
-    props.onApprove(approval);
+    props.onApprove(approval, answer);
   };
 
   return (

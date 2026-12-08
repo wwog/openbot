@@ -135,6 +135,15 @@ async fn app_with_token(
     .with_bot_memory(Some(bot_memory))
     .with_bot_threads(Some(bot_threads.clone()))
     .with_bot_thread_log(Some(bot_thread_log))
+    .with_server_info(ServerInfo {
+        provider: "fake".to_owned(),
+        model: "fake-model".to_owned(),
+        protocol: "chat_completions".to_owned(),
+        base_url: "http://127.0.0.1:1".to_owned(),
+        api_key_configured: true,
+        workspace: dir.path().display().to_string(),
+        agent: "coder/v1".to_owned(),
+    })
     .with_admin_token(admin_token);
     App {
         _dir: dir,
@@ -201,6 +210,17 @@ async fn health_and_readiness_are_exposed() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(&app, Method::GET, "/readyz", None).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn server_info_reports_provider_without_secret() {
+    let app = app(Vec::new(), ApprovalPolicy::Never).await;
+    let (status, body) = call(&app, Method::GET, "/api/server", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["provider"], "fake");
+    assert_eq!(body["model"], "fake-model");
+    assert_eq!(body["api_key_configured"], true);
+    assert!(body.get("api_key").is_none());
 }
 
 #[tokio::test]

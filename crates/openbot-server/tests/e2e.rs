@@ -126,6 +126,7 @@ async fn start(
             ),
         },
         Some(bot_registry),
+        None,
     )
     .await
     .expect("compose");

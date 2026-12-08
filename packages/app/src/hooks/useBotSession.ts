@@ -14,7 +14,11 @@ export interface BotSessionState {
   setDraft: (value: string) => void;
   send: () => Promise<void>;
   cancel: () => Promise<void>;
-  resolveApproval: (approvalId: string, decision: 'approve' | 'deny') => Promise<void>;
+  resolveApproval: (
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    reason?: string,
+  ) => Promise<void>;
 }
 
 export function textFromEvent(event: ServerEvent): string | null {
@@ -100,9 +104,9 @@ export function useBotSession(
   }, [client, sessionId]);
 
   const resolveApproval = useCallback(
-    async (approvalId: string, decision: 'approve' | 'deny') => {
+    async (approvalId: string, decision: 'approve' | 'deny', reason?: string) => {
       if (!client) return;
-      await client.resolveApproval(sessionId, approvalId, decision);
+      await client.resolveApproval(sessionId, approvalId, decision, reason);
     },
     [client, sessionId],
   );

@@ -14,6 +14,7 @@ export interface ServerClient {
     sessionId: string,
     approvalId: string,
     decision: 'approve' | 'deny',
+    reason?: string,
   ): Promise<void>;
   subscribe(sessionId: string, onEvent: (event: ServerEvent) => void): () => void;
 }
@@ -45,10 +46,10 @@ export function createServerClient(apiBase: string): ServerClient {
     async cancel(sessionId) {
       await post(url(apiBase, `/api/sessions/${sessionId}/cancel`), {});
     },
-    async resolveApproval(sessionId, approvalId, decision) {
+    async resolveApproval(sessionId, approvalId, decision, reason) {
       await post(
         url(apiBase, `/api/sessions/${sessionId}/approvals/${approvalId}`),
-        { decision },
+        reason ? { decision, reason } : { decision },
       );
     },
     subscribe(sessionId, onEvent) {

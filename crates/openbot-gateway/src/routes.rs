@@ -3,6 +3,7 @@
 //! 不提供页面：默认 UI 由 packages/app 独立提供，根路径不再返回 HTML。
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use axum::extract::{Path, Query, State};
 use axum::http::header::{self, HeaderValue};
@@ -32,7 +33,7 @@ use subtle::ConstantTimeEq;
 
 use crate::error::ApiError;
 use crate::sse;
-use crate::state::GatewayState;
+use crate::state::{GatewayState, ServerInfo};
 
 #[path = "routes/projects.rs"]
 mod projects;
@@ -60,6 +61,7 @@ pub fn router(state: GatewayState) -> Router {
     Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
+        .route("/api/server", get(server_info))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/projects", get(list_projects).post(create_project))
         .route(
@@ -109,8 +111,30 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/bots/{conversation}/events", get(bot_events))
         .route("/admin/drain", post(admin_drain))
         .route("/admin/status", get(admin_status))
+        .layer(middleware::from_fn(log_requests))
         .layer(middleware::from_fn(cors))
         .with_state(state)
+}
+
+/// 请求日志：只记录方法、路径、状态与耗时，不记录 body，避免把消息内容写进日志。
+/// 健康检查降到 debug，其余 4xx 记 warn、5xx 记 error，便于直接过滤失败请求。
+async fn log_requests(request: Request<axum::body::Body>, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let status = response.status();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if path == "/healthz" || path == "/readyz" {
+        tracing::debug!(%method, %path, %status, elapsed_ms, "http request");
+    } else if status.is_server_error() {
+        tracing::error!(%method, %path, %status, elapsed_ms, "http request failed");
+    } else if status.is_client_error() {
+        tracing::warn!(%method, %path, %status, elapsed_ms, "http request rejected");
+    } else {
+        tracing::info!(%method, %path, %status, elapsed_ms, "http request");
+    }
+    response
 }
 
 /// 本地渲染层跨源访问：Electron 的 file:// 发送 `Origin: null`，Vite 开发页
@@ -278,6 +302,15 @@ pub struct CreateSessionResponse {
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// 当前启动配置摘要；设置页据此展示供应商，不包含任何密钥值。
+async fn server_info(State(state): State<GatewayState>) -> Result<Json<ServerInfo>, ApiError> {
+    state
+        .server_info
+        .clone()
+        .map(Json)
+        .ok_or_else(|| ApiError::unavailable("服务器信息未配置"))
 }
 
 async fn ready(State(state): State<GatewayState>) -> Result<&'static str, ApiError> {

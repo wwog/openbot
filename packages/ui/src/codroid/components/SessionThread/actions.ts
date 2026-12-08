@@ -5,7 +5,11 @@ import { createContext, useContext } from 'react'
 import type { ApprovalOptionView, ApprovalView, MessageView } from '../../model'
 
 export interface SessionThreadActions {
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
   onRetry?: (message: MessageView) => void
 }

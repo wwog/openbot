@@ -26,9 +26,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| "openbot=info,tower_http=info".into()),
         )
         .init();
+    tracing::info!("starting openbot server");
 
-    let config = ServerConfig::from_env()?;
-    let app = compose(&config).await?;
+    let config = ServerConfig::from_env().map_err(|error| {
+        tracing::error!(%error, "server configuration is invalid");
+        error
+    })?;
+    tracing::info!(
+        bind = %config.bind,
+        workspace = %config.workspace.display(),
+        data_dir = %config.data_dir.display(),
+        provider = %config.model_provider,
+        model = %config.model,
+        protocol = config.protocol.as_str(),
+        base_url = %config.base_url,
+        "server configuration loaded"
+    );
+    let app = compose(&config).await.map_err(|error| {
+        tracing::error!(%error, "failed to compose server");
+        error
+    })?;
+    tracing::info!(agent = %app.default_agent, "server components composed");
     let supervisor = app.supervisor.clone();
     if let Some(listen) = &config.remote_listen {
         let peer_id = bootstrap_remote(listen)?;
@@ -45,11 +63,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(%peer_id, node = %config.node_id, "kameo remote node registered");
     }
     let drain_timeout_ms = config.drain_timeout_ms;
-    let listener = tokio::net::TcpListener::bind(config.bind).await?;
+    let listener = tokio::net::TcpListener::bind(config.bind)
+        .await
+        .map_err(|error| {
+            tracing::error!(bind = %config.bind, %error, "failed to bind listener");
+            error
+        })?;
     tracing::info!(
         bind = %config.bind,
         workspace = %config.workspace.display(),
         data_dir = %config.data_dir.display(),
+        provider = %config.model_provider,
         model = %config.model,
         protocol = config.protocol.as_str(),
         agent = %app.default_agent,
@@ -73,7 +97,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(error) => tracing::error!(%error, "drain failed"),
             }
         })
-        .await?;
+        .await
+        .map_err(|error| -> Box<dyn std::error::Error> {
+            tracing::error!(%error, "http server stopped with error");
+            Box::new(error)
+        })?;
     Ok(())
 }
 

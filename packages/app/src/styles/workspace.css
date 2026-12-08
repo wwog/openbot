@@ -77,28 +77,28 @@ body,
   width: 100%;
 }
 
+/* 会话面板入口：放在顶部胶囊右侧的图标键，不再压住底部输入区。 */
 .ob-panelToggle {
   position: absolute;
-  right: var(--sp-4);
-  bottom: var(--sp-4);
+  top: 12px;
+  right: 12px;
   z-index: 30;
   display: inline-flex;
-  gap: 6px;
   align-items: center;
-  height: 32px;
-  padding: 0 12px;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--bg-elevated);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--fs-sm);
+  color: var(--text-secondary);
   cursor: pointer;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 0.08);
 }
 
 .ob-panelToggle:hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .ob-iconButton {

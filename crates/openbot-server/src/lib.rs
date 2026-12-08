@@ -22,7 +22,7 @@ use openbot_actors::bus::EventBus;
 use openbot_actors::session::{SessionConfig, WorkerConfig};
 use openbot_actors::supervisor::{SupervisorActor, SupervisorBots, SupervisorInit};
 use openbot_core::{AgentRef, AgentSpec, BotId};
-use openbot_gateway::{BotGateway, GatewayState, router};
+use openbot_gateway::{BotGateway, GatewayState, ServerInfo, router};
 use openbot_memory::FileMemoryStore;
 use openbot_skills::SkillIndex;
 use openbot_store::{
@@ -163,6 +163,19 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         config: BotActorConfig::default(),
         specs: vec![bot_spec],
     };
+    let server_info = ServerInfo {
+        provider: config.model_provider.clone(),
+        model: config.model.clone(),
+        protocol: config.protocol.as_str().to_owned(),
+        base_url: config.base_url.clone(),
+        // 只暴露是否配置，密钥值不离开进程；mock 不需要 key。
+        api_key_configured: config.model_provider == "mock"
+            || std::env::var(&config.api_key_env)
+                .map(|value| !value.trim().is_empty())
+                .unwrap_or(false),
+        workspace: config.workspace.display().to_string(),
+        agent: format!("{}/v{}", config.agent_id, config.agent_version),
+    };
     compose_with(
         agent,
         Arc::new(providers),
@@ -177,6 +190,7 @@ pub async fn compose(config: &ServerConfig) -> Result<ServerApp, ServerError> {
         config.admin_token.clone(),
         a2a,
         Some(bot_registry),
+        Some(server_info),
     )
     .await
     .map(|mut app| {
@@ -202,6 +216,7 @@ pub async fn compose_with(
     admin_token: Option<String>,
     a2a: A2aConfig,
     bot_registry: Option<SharedBotRegistry>,
+    server_info: Option<ServerInfo>,
 ) -> Result<ServerApp, ServerError> {
     let initial_records = records
         .list()
@@ -260,6 +275,10 @@ pub async fn compose_with(
     .with_bot_threads(Some(bot_threads))
     .with_bot_thread_log(Some(bot_thread_log))
     .with_admin_token(admin_token);
+    let state = match server_info {
+        Some(info) => state.with_server_info(info),
+        None => state,
+    };
     Ok(ServerApp {
         router: router(state).merge(router_with_config(a2a_service, a2a.edge)),
         supervisor,

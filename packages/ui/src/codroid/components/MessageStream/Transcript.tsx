@@ -39,7 +39,11 @@ export interface TranscriptProps {
   onOpenFile?: (path: string, line?: number) => void
   /** 消息正文失败后的重试入口；参数是被重试的消息 id。 */
   onRetry?: (messageId: string) => void
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
   /** 回合底部「从头重放」；不传时菜单只剩复制。 */
   onRestart?: () => void
@@ -82,7 +86,11 @@ function BlockView({
 }: {
   block: StreamBlock
   onOpenFile?: (path: string, line?: number) => void
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
 }) {
   switch (block.kind) {
@@ -143,7 +151,11 @@ function TurnView({
   onOpenFile?: (path: string, line?: number) => void
   onRetry?: (messageId: string) => void
   onRestart?: () => void
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
 }) {
   const copyMarkdown = item.blocks
@@ -206,7 +218,11 @@ function ItemView({
   onOpenFile?: (path: string, line?: number) => void
   onRetry?: (messageId: string) => void
   onRestart?: () => void
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
 }) {
   if (item.kind === 'date') return <DateDivider label={item.label} />

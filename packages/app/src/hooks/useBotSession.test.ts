@@ -78,9 +78,14 @@ describe('useBotSession', () => {
     );
     await act(async () => {
       await result.current.cancel();
-      await result.current.resolveApproval('appr_1', 'approve');
+      await result.current.resolveApproval('appr_1', 'approve', '42');
     });
     expect(cancel).toHaveBeenCalledOnce();
-    expect(resolveApproval).toHaveBeenCalledWith('s1', 'appr_1', 'approve');
+    expect(resolveApproval).toHaveBeenCalledWith(
+      's1',
+      'appr_1',
+      'approve',
+      '42',
+    );
   });
 });

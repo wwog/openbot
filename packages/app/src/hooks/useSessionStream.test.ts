@@ -2,7 +2,7 @@
 // fake client 只捕获 subscribe 回调，不发起真实 SSE；序号去重与投影细节由 projection 单测覆盖。
 
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   DurableEnvelope,
   StreamEvent,
@@ -31,6 +31,9 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     listBots: async () => [],
     listProjects: async () => [],
     listSessions: async () => [],
+    getServerInfo: async () => {
+      throw new Error('not used');
+    },
     createSession: async () => {
       throw new Error('not used');
     },
@@ -123,6 +126,23 @@ describe('useSessionStream', () => {
     });
     expect(result.current.messages.filter((message) => message.role === 'user')).toHaveLength(1);
     expect(result.current.messages.at(-1)?.status).toBe('sent');
+  });
+
+  it('forwards the user answer with an approval decision', async () => {
+    const resolveApproval = vi.fn(async () => undefined);
+    const client = fakeClient({ resolveApproval });
+    const { result } = renderHook(() => useSessionStream(client, 's1'));
+
+    await act(async () => {
+      await result.current.approve('appr_1', 'approve', 'use the staging key');
+    });
+
+    expect(resolveApproval).toHaveBeenCalledWith(
+      's1',
+      'appr_1',
+      'approve',
+      'use the staging key',
+    );
   });
 
   it('rolls back the optimistic message when sending fails', async () => {

@@ -37,7 +37,11 @@ export interface ConversationViewProps {
   planning?: boolean
   onPlanningChange?: (planning: boolean) => void
   modeDisabled?: boolean
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
   /** 打开会话时补载的 pending approval；渲染在消息流末尾。 */
   approvals?: ApprovalView[]

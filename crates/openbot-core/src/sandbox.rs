@@ -168,16 +168,22 @@ pub fn detect_denial(
     match backend {
         SandboxType::MacosSeatbelt => {
             // sandbox-exec 退出码 65 常用于策略拒绝；stderr 文本是主要信号。
+            // 新建文件被拒时 shell 报 EACCES（"Permission denied"），写已有文件
+            // 才通常是 EPERM（"Operation not permitted"），两者都必须识别。
             if lower.contains("operation not permitted")
+                || lower.contains("permission denied")
                 || lower.contains("deny file")
                 || lower.contains("sandbox violation")
             {
                 Some(if lower.contains("network") || lower.contains("socket") {
                     SandboxDenial::Network
-                } else if lower.contains("write") || lower.contains("unlink") {
-                    SandboxDenial::FileWrite
                 } else if lower.contains("read") {
                     SandboxDenial::FileRead
+                } else if lower.contains("write")
+                    || lower.contains("unlink")
+                    || lower.contains("permission denied")
+                {
+                    SandboxDenial::FileWrite
                 } else {
                     SandboxDenial::Unknown
                 })

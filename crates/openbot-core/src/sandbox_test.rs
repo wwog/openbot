@@ -91,6 +91,14 @@ fn denial_detection_ignores_unsandboxed_commands() {
     );
     assert_eq!(
         detect_denial(
+            SandboxType::MacosSeatbelt,
+            "/bin/sh: /Users/user/.openbot-test: Permission denied",
+            Some(1)
+        ),
+        Some(SandboxDenial::FileWrite)
+    );
+    assert_eq!(
+        detect_denial(
             SandboxType::LinuxBwrap,
             "bwrap: read-only file system",
             Some(1)

@@ -57,6 +57,17 @@ export interface BotRecordWire {
   updated_at_ms: number;
 }
 
+/** 启动配置摘要；设置页展示当前供应商，不包含密钥值。 */
+export interface ServerInfoWire {
+  provider: string;
+  model: string;
+  protocol: string;
+  base_url: string;
+  api_key_configured: boolean;
+  workspace: string;
+  agent: string;
+}
+
 /** durable 事件的 `payload`：`event` 是类型名，`data` 是具体字段。 */
 export interface DurablePayload {
   event: string;
@@ -110,6 +121,7 @@ export interface WorkspaceClient {
   listBots(): Promise<BotRecordWire[]>;
   listProjects(): Promise<ProjectRecordWire[]>;
   listSessions(): Promise<SessionInfoWire[]>;
+  getServerInfo(): Promise<ServerInfoWire>;
   createSession(input: CreateSessionInput): Promise<SessionInfoWire>;
   renameSession(sessionId: string, name: string): Promise<SessionInfoWire>;
   createProject(name: string, rootPath?: string): Promise<ProjectRecordWire>;
@@ -120,6 +132,7 @@ export interface WorkspaceClient {
     sessionId: string,
     approvalId: string,
     decision: 'approve' | 'deny',
+    reason?: string,
   ): Promise<void>;
   subscribe(sessionId: string, onEvent: (event: StreamEvent) => void): () => void;
 }
@@ -157,6 +170,7 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
     listBots: () => request<BotRecordWire[]>('/api/bots'),
     listProjects: () => request<ProjectRecordWire[]>('/api/projects'),
     listSessions: () => request<SessionInfoWire[]>('/api/sessions?include_bot=true'),
+    getServerInfo: () => request<ServerInfoWire>('/api/server'),
 
     async createSession(input) {
       const response = await request<SessionInfoWire & { session?: SessionInfoWire }>(
@@ -205,12 +219,13 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
       });
     },
 
-    async resolveApproval(sessionId, approvalId, decision) {
+    async resolveApproval(sessionId, approvalId, decision, reason) {
       await request<unknown>(
         `/api/sessions/${sessionId}/approvals/${approvalId}`,
         {
           method: 'POST',
-          body: JSON.stringify({ decision }),
+          // request_user_input 的答案走同一个审批通道；空字符串不落库。
+          body: JSON.stringify(reason ? { decision, reason } : { decision }),
         },
       );
     },

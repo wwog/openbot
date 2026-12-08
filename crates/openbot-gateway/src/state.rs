@@ -15,6 +15,20 @@ use openbot_store::{
     ConversationStore, ProjectStore, SessionLog, SharedBotRegistry, SharedBotThreadLog,
     SharedBotThreadStore,
 };
+use serde::Serialize;
+
+/// 服务器启动配置的只读摘要；用于设置页展示当前供应商。
+/// 只暴露展示字段，密钥值永远不进入这里。
+#[derive(Clone, Debug, Serialize)]
+pub struct ServerInfo {
+    pub provider: String,
+    pub model: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub api_key_configured: bool,
+    pub workspace: String,
+    pub agent: String,
+}
 
 /// Bot 网关依赖；未配置时 Bot 路由返回 404。
 #[derive(Clone)]
@@ -48,6 +62,8 @@ pub struct GatewayState {
     pub bot_threads: Option<SharedBotThreadStore>,
     /// BotThread durable 日志；读取端点与 ThreadStarted 写入使用同一实例。
     pub bot_thread_log: Option<SharedBotThreadLog>,
+    /// 启动配置摘要；未注入时 /api/server 返回 503。
+    pub server_info: Option<ServerInfo>,
 }
 
 impl GatewayState {
@@ -74,6 +90,7 @@ impl GatewayState {
             bot_memory: None,
             bot_threads: None,
             bot_thread_log: None,
+            server_info: None,
         }
     }
 
@@ -122,6 +139,12 @@ impl GatewayState {
     #[must_use]
     pub fn with_bot_thread_log(mut self, log: Option<SharedBotThreadLog>) -> Self {
         self.bot_thread_log = log;
+        self
+    }
+
+    #[must_use]
+    pub fn with_server_info(mut self, info: ServerInfo) -> Self {
+        self.server_info = Some(info);
         self
     }
 

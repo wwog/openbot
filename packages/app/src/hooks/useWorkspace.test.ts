@@ -25,6 +25,15 @@ function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
     listBots: async () => [],
     listProjects: async () => [],
     listSessions: async () => [],
+    getServerInfo: async () => ({
+      provider: 'fake',
+      model: 'fake-model',
+      protocol: 'chat_completions',
+      base_url: 'http://127.0.0.1:1',
+      api_key_configured: true,
+      workspace: '/tmp/ws',
+      agent: 'coder/v1',
+    }),
     createSession: async () => session('created'),
     renameSession: async (id) => session(id),
     createProject: async (name) => ({

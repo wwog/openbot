@@ -16,7 +16,12 @@ import { IosButton } from './ios-controls'
 export interface ApprovalCardProps {
   approval: ApprovalView
   busy?: boolean
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  /** 第三参数是回答文本；`request_user_input` 用它把用户答案回填给模型。 */
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
   className?: string
 }
@@ -67,14 +72,19 @@ export function ApprovalCard({
 }: ApprovalCardProps) {
   const { t } = useI18n()
   const [decided, setDecided] = useState<ApprovalOptionView | null>(null)
+  // request_user_input 复用审批通道：用户答案必须随审批一起回传，空答案不能提交。
+  const needsAnswer = approval.toolName === 'request_user_input'
+  const [answer, setAnswer] = useState('')
   const disabled = busy || decided !== null
+  const answerMissing = needsAnswer && answer.trim().length === 0
 
   useEffect(() => {
     setDecided(null)
+    setAnswer('')
   }, [approval.id])
 
   const decide = (option: ApprovalOptionView) => {
-    if (disabled) {
+    if (disabled || (option !== 'deny' && answerMissing)) {
       return
     }
     setDecided(option)
@@ -82,7 +92,7 @@ export function ApprovalCard({
       onDeny?.(approval)
       return
     }
-    onApprove?.(approval, option)
+    onApprove?.(approval, option, needsAnswer ? answer.trim() : undefined)
   }
 
   const command = commandText(approval.command)
@@ -130,14 +140,28 @@ export function ApprovalCard({
         </div>
       ) : null}
 
+      {needsAnswer && decided === null ? (
+        <textarea
+          className="cx-approval__answer"
+          rows={3}
+          value={answer}
+          disabled={disabled}
+          aria-label={t('session.streamApprovalSubmit')}
+          placeholder={t('session.streamApprovalAnswerPlaceholder')}
+          onChange={(event) => setAnswer(event.target.value)}
+        />
+      ) : null}
+
       {decided === null ? (
         <div className="cx-approval__actions">
           <IosButton
             variant="filled"
-            disabled={disabled}
+            disabled={disabled || answerMissing}
             onClick={() => decide('once')}
           >
-            {t('session.streamApprovalOnce')}
+            {needsAnswer
+              ? t('session.streamApprovalSubmit')
+              : t('session.streamApprovalOnce')}
           </IosButton>
           {extras.map((option) => (
             <IosButton
@@ -164,7 +188,9 @@ export function ApprovalCard({
             {decided === 'deny'
               ? t('session.streamApprovalDenied')
               : decided === 'once'
-                ? t('session.streamApprovalAllowedOnce')
+                ? needsAnswer
+                  ? t('session.streamApprovalAnswered')
+                  : t('session.streamApprovalAllowedOnce')
                 : t('session.streamApprovalAllowedAlways')}
           </span>
         </div>

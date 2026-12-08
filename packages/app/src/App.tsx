@@ -9,10 +9,12 @@ import {
   type AgentSessionView,
 } from '@openbot/ui';
 import { useServerConfig } from './hooks/useServerConfig';
+import { useServerInfo } from './hooks/useServerInfo';
 import { useSessionStream } from './hooks/useSessionStream';
 import { useWorkspace } from './hooks/useWorkspace';
 import { useWorkspaceClient } from './hooks/useWorkspaceClient';
 import {
+  sessionTitle,
   toBotView,
   toProjectView,
   toSessionView,
@@ -21,7 +23,7 @@ import {
 import { ChatPage } from './views/ChatPage';
 import { DispatchPanel } from './views/DispatchPanel';
 import { HomePage } from './views/HomePage';
-import { SettingsPage } from './views/SettingsPage';
+import { SettingsPage, type SettingsSection } from './views/SettingsPage';
 import { WorkspaceSidebar, type WorkspaceTab } from './views/WorkspaceSidebar';
 
 const APPEARANCE = {
@@ -37,6 +39,7 @@ export function App() {
   const config = useServerConfig();
   const client = useWorkspaceClient();
   const workspace = useWorkspace(client);
+  const serverInfo = useServerInfo(client);
 
   const [tab, setTab] = useState<WorkspaceTab>('chats');
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
@@ -44,8 +47,19 @@ export function App() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [pushedSessionId, setPushedSessionId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const [draft, setDraft] = useState('');
+
+  // 归档会话保留在服务端记录里，但不进入机器人/项目列表，只在设置页展示。
+  const archivedSessions = useMemo(
+    () => workspace.sessions.filter((session) => session.status === 'archived'),
+    [workspace.sessions],
+  );
+  const activeSessions = useMemo(
+    () => workspace.sessions.filter((session) => session.status !== 'archived'),
+    [workspace.sessions],
+  );
 
   const botViews = useMemo(() => workspace.bots.map(toBotView), [workspace.bots]);
   const projectViews = useMemo(
@@ -53,17 +67,17 @@ export function App() {
     [workspace.projects],
   );
   const sessionViews = useMemo(
-    () => workspace.sessions.map(toSessionView),
-    [workspace.sessions],
+    () => activeSessions.map(toSessionView),
+    [activeSessions],
   );
 
   // 项目标签下根页是项目，会话以推入页呈现；会话标签下选中会话就是根页。
   const activeSessionId = tab === 'projects' ? pushedSessionId : selectedSessionId;
   const activeSession = useMemo(
     () =>
-      workspace.sessions.find((session) => session.session_id === activeSessionId) ??
+      activeSessions.find((session) => session.session_id === activeSessionId) ??
       null,
-    [workspace.sessions, activeSessionId],
+    [activeSessions, activeSessionId],
   );
   const activeSessionView = useMemo(
     () => sessionViews.find((session) => session.id === activeSessionId),
@@ -89,7 +103,7 @@ export function App() {
   useEffect(() => {
     if (autoSelected.current || workspace.loading) return;
     autoSelected.current = true;
-    const latest = [...workspace.sessions].sort(
+    const latest = [...activeSessions].sort(
       (a, b) => b.created_at_ms - a.created_at_ms,
     )[0];
     if (latest) {
@@ -98,7 +112,7 @@ export function App() {
       setTab('projects');
       setSelectedProjectId(workspace.projects[0].id);
     }
-  }, [workspace.loading, workspace.sessions, workspace.projects]);
+  }, [workspace.loading, activeSessions, workspace.projects]);
 
   const botNameById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -115,13 +129,31 @@ export function App() {
   const tasks = useMemo(() => {
     const scoped =
       tab === 'projects' && selectedProjectId
-        ? workspace.sessions.filter((session) => session.project_id === selectedProjectId)
-        : workspace.sessions;
+        ? activeSessions.filter((session) => session.project_id === selectedProjectId)
+        : activeSessions;
     return [...scoped]
       .sort((a, b) => b.created_at_ms - a.created_at_ms)
       .slice(0, 50)
       .map(toTaskView);
-  }, [workspace.sessions, tab, selectedProjectId]);
+  }, [activeSessions, tab, selectedProjectId]);
+
+  const archivedItems = useMemo(
+    () =>
+      archivedSessions.map((session) => {
+        const project = session.project_id
+          ? workspace.projects.find((item) => item.id === session.project_id)
+          : undefined;
+        const created = new Date(session.created_at_ms).toLocaleString('zh-CN', {
+          hour12: false,
+        });
+        return {
+          id: session.session_id,
+          title: sessionTitle(session),
+          detail: [project?.name, created].filter(Boolean).join(' · '),
+        };
+      }),
+    [archivedSessions, workspace.projects],
+  );
 
   const changeTab = (next: WorkspaceTab) => {
     setTab(next);
@@ -227,7 +259,9 @@ export function App() {
             });
           }}
           onStop={() => void stream.cancel()}
-          onApprove={(approval) => void stream.approve(approval.id, 'approve')}
+          onApprove={(approval, answer) =>
+            void stream.approve(approval.id, 'approve', answer)
+          }
           onDeny={(approval) => void stream.approve(approval.id, 'deny')}
           onRetry={(message) => void stream.retry(message)}
           resetKey={view.id}
@@ -243,12 +277,19 @@ export function App() {
       capsule: { title: '设置' },
       node: (
         <SettingsPage
+          section={settingsSection}
           apiBase={config.apiBase}
           connected={stream.connected}
           error={workspace.error}
           botCount={workspace.bots.length}
           projectCount={workspace.projects.length}
-          sessionCount={workspace.sessions.length}
+          sessionCount={activeSessions.length}
+          archivedCount={archivedSessions.length}
+          archived={archivedItems}
+          info={serverInfo.info}
+          infoLoading={serverInfo.loading}
+          infoError={serverInfo.error}
+          onReloadInfo={serverInfo.reload}
         />
       ),
     });
@@ -334,17 +375,21 @@ export function App() {
   const sidebar = (
     <WorkspaceSidebar
       tab={tab}
-      apiBase={config.apiBase}
       bots={botViews}
       projects={projectViews}
       sessions={sessionViews}
       activeBotId={selectedBotId ?? undefined}
       activeProjectId={selectedProjectId ?? undefined}
       activeSessionId={activeSessionId ?? undefined}
+      settingsSection={settingsSection}
       onTabChange={changeTab}
       onSelectBot={(bot) => selectBot(bot.id)}
       onSelectProject={(project) => selectProject(project.id)}
       onSelectSession={(session) => openSession(session.id)}
+      onSelectSettings={(section) => {
+        setSettingsSection(section);
+        setTab('settings');
+      }}
       onNewSession={() => void startSession()}
     />
   );
@@ -369,11 +414,11 @@ export function App() {
                 <button
                   type="button"
                   className="ob-panelToggle"
-                  title="打开会话面板"
+                  aria-label="打开会话面板"
+                  title="会话面板"
                   onClick={() => setPanelOpen(true)}
                 >
                   <Codroid.PanelRightIcon size={16} />
-                  <span>会话面板</span>
                 </button>
               ) : null}
             </div>

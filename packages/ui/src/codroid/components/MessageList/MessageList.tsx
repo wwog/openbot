@@ -18,7 +18,11 @@ export interface MessageListProps {
   typing?: boolean
   typingLabel?: string
   emptyState?: ReactNode
-  onApprove?: (approval: ApprovalView, option?: ApprovalOptionView) => void
+  onApprove?: (
+    approval: ApprovalView,
+    option?: ApprovalOptionView,
+    answer?: string,
+  ) => void
   onDeny?: (approval: ApprovalView) => void
   /** 点击失败消息末尾的红色感叹号时重发。 */
   onRetry?: (message: MessageView) => void

@@ -198,16 +198,24 @@ async fn workspace_write_allows_cwd_and_blocks_home() {
         "hi"
     );
 
-    let target = format!("$HOME/.openbot-sandbox-test-{}", std::process::id());
+    let denied = std::path::PathBuf::from(std::env::var("HOME").expect("HOME"))
+        .join(format!(".openbot-sandbox-test-{}", std::process::id()));
     let outside = ExecCommandTool::new()
         .execute(
             ctx,
-            json!({ "cmd": format!("echo hi > {target}"), "yield_time_ms": 5000 }),
+            json!({ "cmd": format!("echo hi > {}", denied.display()), "yield_time_ms": 5000 }),
         )
         .await
         .expect("outside");
     assert!(outside.is_error, "home write must be denied: {:?}", outside);
-    assert!(outside.text_content().contains("Operation not permitted"));
+    assert!(!denied.exists(), "home write must not create a file");
+    // 拒绝文本由平台决定：新建文件是 EACCES（Permission denied），
+    // 写已有文件常见 EPERM（Operation not permitted）；断言结构化提示而非 errno 文案。
+    let value = parse(&outside);
+    assert!(
+        value["sandbox_denied"].is_string(),
+        "seatbelt denial must be reported: {value}"
+    );
 }
 
 #[tokio::test]
