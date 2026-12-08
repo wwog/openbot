@@ -41,7 +41,9 @@ export function Composer({
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
       />
-      <button type="submit" className="ob-icon-btn" aria-label="send" disabled={disabled} />
+      <button type="submit" className="ob-icon-btn" aria-label="send" disabled={disabled}>
+        ↑
+      </button>
     </form>
   );
 }

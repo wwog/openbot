@@ -6,14 +6,14 @@ const meta = {
   component: SidebarFrame,
   args: {
     title: 'Bot',
-    activeTab: 'bot',
-    activeId: 'team',
+    activeTab: 'chats',
+    activeId: 'assistant',
     items: [
-      { id: 'team', label: 'Bot 团队', depth: 0 },
+      { id: 'assistant', label: 'Code Engineer', depth: 0 },
       { id: 'design', label: 'UI Design', depth: 0 },
-      { id: 'engineer', label: 'Code Engineer', depth: 0 },
-      { id: 'tasks', label: '任务', depth: 0 },
-      { id: 'sub', label: '子项', depth: 1 },
+      { id: 'project-alpha', label: 'Project Alpha', depth: 0 },
+      { id: 'session-alpha', label: '重构会话', depth: 1 },
+      { id: 'free', label: '自由会话', depth: 0 },
     ],
     onSelect: () => undefined,
     onTabChange: () => undefined,
@@ -24,4 +24,6 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
-export const SessionsTab: Story = { args: { activeTab: 'ses', activeId: 'tasks' } };
+export const ProjectsTab: Story = {
+  args: { activeTab: 'projects', activeId: 'project-alpha' },
+};

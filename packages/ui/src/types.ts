@@ -6,7 +6,7 @@ export interface NavItem {
   depth: 0 | 1;
 }
 
-export type NavTab = 'bot' | 'ses' | 'set';
+export type NavTab = 'chats' | 'projects' | 'settings';
 
 export interface RouteFrame {
   id: string;

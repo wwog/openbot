@@ -15,14 +15,14 @@ import { useBotSession } from './hooks/useBotSession';
 import { ChatView } from './views/ChatView';
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'team', label: 'Bot 团队', depth: 0 },
+  { id: 'assistant', label: 'Code Engineer', depth: 0 },
   { id: 'design', label: 'UI Design', depth: 0 },
-  { id: 'engineer', label: 'Code Engineer', depth: 0 },
-  { id: 'tasks', label: '任务', depth: 0 },
-  { id: 'subtasks', label: '子任务', depth: 1 },
+  { id: 'project-alpha', label: 'Project Alpha', depth: 0 },
+  { id: 'session-alpha', label: '重构会话', depth: 1 },
+  { id: 'free', label: '自由会话', depth: 0 },
 ];
 
-const NAV_FRAME: RouteFrame = { id: 'nav', title: 'Bot', kind: 'nav' };
+const NAV_FRAME: RouteFrame = { id: 'nav', title: 'OpenBot', kind: 'nav' };
 const INITIAL_CHAT: RouteFrame = { id: 'chat', title: 'Code Engineer', kind: 'chat' };
 
 // 首个切片使用固定会话；会话选择属于后续路由切片。
@@ -37,7 +37,7 @@ export function App() {
 
   const sidebar = (
     <SidebarFrame
-      title="Bot"
+      title="OpenBot"
       items={NAV_ITEMS}
       activeId={nav.activeId}
       activeTab={nav.activeTab}
@@ -54,7 +54,7 @@ export function App() {
   );
 
   const navProps = {
-    title: 'Bot',
+    title: 'OpenBot',
     items: NAV_ITEMS,
     activeId: nav.activeId,
     activeTab: nav.activeTab,

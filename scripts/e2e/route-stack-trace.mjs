@@ -123,10 +123,31 @@ async function captureCompactRoot() {
     expression: `document.querySelector('.ob-back')?.click();`,
   });
   await sleep(400);
+  const layout = await send('Runtime.evaluate', {
+    expression: `(function () {
+      const pick = (selector) => {
+        const el = document.querySelector(selector);
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        const css = getComputedStyle(el);
+        return {
+          top: Math.round(rect.top), height: Math.round(rect.height),
+          width: Math.round(rect.width), position: css.position,
+          flex: css.flex, heightCss: css.height, radius: css.borderRadius,
+        };
+      };
+      return {
+        root: pick('.ob-root'), shell: pick('.ob-shell'), main: pick('.ob-main'),
+        stack: pick('.ob-stack'), frame: pick('.ob-frame'),
+        body: pick('.ob-frame__body'), sidebar: pick('.ob-sidebar'),
+      };
+    })()`,
+    returnByValue: true,
+  });
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   const file = resolve(EVIDENCE, 'openbot-375-root.png');
   writeFileSync(file, Buffer.from(shot.data, 'base64'));
-  return file;
+  return { file, layout: layout.result?.value ?? null };
 }
 
 const measurement = `(async () => {
@@ -200,7 +221,8 @@ try {
   const trace = await measure();
   const report = {
     environment: 'Chrome headless (--disable-gpu), CDP',
-    screenshots: [wide, narrow, compactRoot],
+    screenshots: [wide, narrow, compactRoot.file],
+    compactRootLayout: compactRoot.layout,
     widths: [1440, 375],
     trace,
     caveat: 'headless rAF 是相对回归基线，不代表真实设备合成器帧率',

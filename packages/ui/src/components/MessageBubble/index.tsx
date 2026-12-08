@@ -10,6 +10,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   return (
     <div
       className={`ob-bubble ob-bubble--${message.role}`}
+      data-role={message.role}
       data-pending={message.pending === true}
     >
       <div>{message.text}</div>

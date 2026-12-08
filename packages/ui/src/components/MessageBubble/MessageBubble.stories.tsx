@@ -5,7 +5,7 @@ const meta = {
   title: 'Components/MessageBubble',
   component: MessageBubble,
   args: {
-    message: { id: 'm1', role: 'user', text: '帮我完成一个组件库', time: '19:00' },
+    message: { id: 'm1', role: 'user', text: '帮我重构这个模块', time: '19:00' },
   },
 } satisfies Meta<typeof MessageBubble>;
 

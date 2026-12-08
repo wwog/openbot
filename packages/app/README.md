@@ -1,8 +1,8 @@
 # @openbot/app
 
-OpenBot 的默认 UI（应用层）：React 19 + TypeScript，只负责协议交互、Hook 业务逻辑与渲染数据传递。
+OpenBot 的默认 UI（应用层）：React 19 + TypeScript，Apple/macOS 风格，只负责协议交互、Hook 业务逻辑与渲染数据传递。
 
-- 组件层在 `packages/ui`（纯展示组件 + 对应 Story），样式集中在 `packages/ui/src/styles.css`。
+- 组件层在 `packages/ui`（纯展示组件 + 对应 Story），全部是零状态纯函数，样式由 CSS 变量提供；动画只用 transform/opacity，不引入单体 store 或 JS 逐帧动画。
 - 业务逻辑在 `src/hooks`（每个 Hook 有测试），协议交互只在 `src/protocol/server.ts`。
 - Electron 外壳在 `apps/desktop`：主进程管理窗口/生命周期，preload 只暴露服务端地址。
 - 服务端 `cargo run -p openbot-server` 只提供 HTTP/SSE API，不返回 HTML 页面。

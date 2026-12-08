@@ -13,9 +13,9 @@ export interface SidebarFrameProps {
 }
 
 const TABS: { id: NavTab; label: string }[] = [
-  { id: 'bot', label: 'bot' },
-  { id: 'ses', label: 'ses' },
-  { id: 'set', label: 'set' },
+  { id: 'chats', label: '聊天' },
+  { id: 'projects', label: '项目' },
+  { id: 'settings', label: '设置' },
 ];
 
 export function SidebarFrame({
@@ -30,11 +30,8 @@ export function SidebarFrame({
     <aside className="ob-sidebar">
       <div className="ob-sidebar__head">
         <span>{title}</span>
-        <span className="ob-dots" aria-hidden="true">
-          <span className="ob-dot" />
-          <span className="ob-dot" />
-        </span>
       </div>
+      <div className="ob-section-label">最近</div>
       <HierarchyList items={items} activeId={activeId} onSelect={onSelect} />
       <nav className="ob-tabs" aria-label="navigation tabs">
         {TABS.map((tab) => (

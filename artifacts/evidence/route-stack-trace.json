@@ -5,17 +5,82 @@
     "/Users/user/projects/openbot/artifacts/evidence/openbot-375.png",
     "/Users/user/projects/openbot/artifacts/evidence/openbot-375-root.png"
   ],
+  "compactRootLayout": {
+    "root": {
+      "top": 0,
+      "height": 812,
+      "width": 375,
+      "position": "static",
+      "flex": "0 1 auto",
+      "heightCss": "812px",
+      "radius": "0px"
+    },
+    "shell": {
+      "top": 0,
+      "height": 812,
+      "width": 375,
+      "position": "static",
+      "flex": "0 1 auto",
+      "heightCss": "812px",
+      "radius": "0px"
+    },
+    "main": {
+      "top": 0,
+      "height": 812,
+      "width": 375,
+      "position": "static",
+      "flex": "0 1 auto",
+      "heightCss": "812px",
+      "radius": "0px"
+    },
+    "stack": {
+      "top": 52,
+      "height": 760,
+      "width": 375,
+      "position": "relative",
+      "flex": "1 1 0%",
+      "heightCss": "760px",
+      "radius": "0px"
+    },
+    "frame": {
+      "top": 52,
+      "height": 760,
+      "width": 375,
+      "position": "absolute",
+      "flex": "0 1 auto",
+      "heightCss": "760px",
+      "radius": "0px"
+    },
+    "body": {
+      "top": 52,
+      "height": 760,
+      "width": 375,
+      "position": "static",
+      "flex": "1 1 0%",
+      "heightCss": "760px",
+      "radius": "0px"
+    },
+    "sidebar": {
+      "top": 52,
+      "height": 760,
+      "width": 375,
+      "position": "static",
+      "flex": "1 1 auto",
+      "heightCss": "760px",
+      "radius": "0px"
+    }
+  },
   "widths": [
     1440,
     375
   ],
   "trace": {
     "iterations": 100,
-    "frames": 254,
+    "frames": 261,
     "p50": 16.7,
     "p99": 16.8,
     "max": 16.8,
-    "framesOver16_7ms": 67,
+    "framesOver16_7ms": 65,
     "framesOver33_4ms": 0,
     "framesOver50ms": 0
   },

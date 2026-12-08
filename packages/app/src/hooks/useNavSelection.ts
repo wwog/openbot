@@ -12,7 +12,7 @@ export interface NavSelection {
 
 export function useNavSelection(items: NavItem[]): NavSelection {
   const [activeId, setActiveId] = useState(items[0]?.id ?? '');
-  const [activeTab, setActiveTab] = useState<NavTab>('bot');
+  const [activeTab, setActiveTab] = useState<NavTab>('chats');
 
   const select = useCallback(
     (id: string) => {

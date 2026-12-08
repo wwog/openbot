@@ -212,11 +212,7 @@ async fn http_session_message_and_sse_reconnect() {
     .await;
     let client = reqwest::Client::new();
 
-    let root = client
-        .get(url(&server, "/"))
-        .send()
-        .await
-        .expect("root");
+    let root = client.get(url(&server, "/")).send().await.expect("root");
     assert_eq!(
         root.status(),
         reqwest::StatusCode::NOT_FOUND,
@@ -313,11 +309,7 @@ async fn session_api_exposes_the_frontend_contract() {
     let client = reqwest::Client::new();
 
     // 默认 UI 已移到 packages/app；服务端根路径必须只留给 API/SSE。
-    let root = client
-        .get(url(&server, "/"))
-        .send()
-        .await
-        .expect("root");
+    let root = client.get(url(&server, "/")).send().await.expect("root");
     assert_eq!(
         root.status(),
         reqwest::StatusCode::NOT_FOUND,

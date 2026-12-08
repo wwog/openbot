@@ -6,8 +6,8 @@ const meta = {
   component: AppShell,
   args: {
     compact: false,
-    sidebar: <div style={{ padding: 16, border: '2px solid #16181d', borderRadius: 24 }}>Bot</div>,
-    children: <div style={{ padding: 16 }}>路由栈</div>,
+    sidebar: <div style={{ padding: 16, fontSize: 20, fontWeight: 600 }}>OpenBot</div>,
+    children: <div style={{ padding: 16, color: '#6e6e73' }}>路由栈</div>,
   },
 } satisfies Meta<typeof AppShell>;
 

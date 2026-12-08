@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RouteFrame } from '@openbot/ui';
 
-export const COMPACT_BREAKPOINT = 720;
+export const COMPACT_BREAKPOINT = 750;
 export const EXIT_DURATION_MS = 180;
 
 export function isCompactWidth(width: number): boolean {
