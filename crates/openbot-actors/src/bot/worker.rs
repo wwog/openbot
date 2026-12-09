@@ -22,12 +22,14 @@ use super::context::{
     BotContextInput, build_request, fallback_decision, history_items, parse_decision,
 };
 use super::services::BotServices;
+use crate::agent::{ProviderResolver, resolve_turn_provider};
 
 /// Bot 一次路由的依赖；可克隆，task 持有。
 #[derive(Clone)]
 pub struct BotRuntime {
     pub spec: Arc<BotSpec>,
-    pub provider: Arc<dyn ModelProvider>,
+    /// 每 turn 解析一次，不缓存 provider：设置页保存后下一条消息即可生效。
+    pub providers: Arc<dyn ProviderResolver>,
     pub conversation: ConversationId,
     pub services: Arc<dyn BotServices>,
     pub bindings: Arc<dyn BindingStore>,
@@ -135,6 +137,13 @@ pub async fn run_turn(
     let rounds = runtime.spec.effective_rounds();
     let trace_id = TraceId::generate();
     let mut last_reason = None;
+    let provider = match resolve_turn_provider(runtime.providers.as_ref(), &runtime.spec.model) {
+        Ok(provider) => provider,
+        Err(error) => {
+            runtime.publish_failed(format!("模型不可用: {error}"), false);
+            return;
+        }
+    };
     for round in 1..=rounds {
         runtime.publish(BotEvent::Thinking {
             conversation: runtime.conversation.clone(),
@@ -153,7 +162,7 @@ pub async fn run_turn(
                 force,
             },
         );
-        let response = match sample_once(&runtime, request).await {
+        let response = match sample_once(&provider, request).await {
             Ok(response) => response,
             Err(error) => {
                 runtime.publish_failed(error, true);
@@ -182,11 +191,10 @@ pub async fn run_turn(
 }
 
 async fn sample_once(
-    runtime: &BotRuntime,
+    provider: &Arc<dyn ModelProvider>,
     request: ModelRequest,
 ) -> Result<openbot_model::ModelResponse, String> {
-    let mut stream = runtime
-        .provider
+    let mut stream = provider
         .stream(request, CancellationToken::new())
         .await
         .map_err(|error| format!("模型请求失败: {error}"))?;

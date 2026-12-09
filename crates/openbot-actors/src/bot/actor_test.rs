@@ -191,9 +191,11 @@ fn spawn_bot(
         AgentRef::new(AgentId::from_string("coder"), 1),
         PathBuf::from("/tmp/ws"),
     ));
+    let mut providers = crate::agent::StaticProviderResolver::new();
+    providers.register("fake", "fake-model", model);
     BotActor::spawn(BotInit {
         spec,
-        provider: model,
+        providers: Arc::new(providers),
         conversation,
         services,
         bindings,

@@ -30,3 +30,4 @@ export type {
   RouteCapsule as AgentRouteCapsule,
   RoutePage as AgentRoutePage,
 } from './codroid/components/RouteStack/RouteStack';
+export type { NewBotDraft as AgentNewBotDraft } from './codroid/components/views/NewBotView';

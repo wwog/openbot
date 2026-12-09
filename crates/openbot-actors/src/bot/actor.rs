@@ -9,7 +9,6 @@ use kameo::actor::{Actor, ActorRef};
 use kameo::message::{Context, Message};
 use openbot_core::{BotSpec, ClientMsgId, Clock, ConversationId};
 use openbot_memory::MemoryStore;
-use openbot_model::ModelProvider;
 use openbot_store::{Binding, BindingStore, ConversationStore};
 
 use super::bus::{BotBus, BotEvent};
@@ -18,11 +17,12 @@ use super::messages::{
 };
 use super::services::BotServices;
 use super::worker::{BotRuntime, run_turn};
+use crate::agent::ProviderResolver;
 
 /// BotActor 启动参数。
 pub struct BotInit {
     pub spec: Arc<BotSpec>,
-    pub provider: Arc<dyn ModelProvider>,
+    pub providers: Arc<dyn ProviderResolver>,
     pub conversation: ConversationId,
     pub services: Arc<dyn BotServices>,
     pub bindings: Arc<dyn BindingStore>,
@@ -42,7 +42,7 @@ struct QueuedIngest {
 /// Bot 的 actor 状态。
 pub struct BotActor {
     spec: Arc<BotSpec>,
-    provider: Arc<dyn ModelProvider>,
+    providers: Arc<dyn ProviderResolver>,
     conversation: ConversationId,
     services: Arc<dyn BotServices>,
     bindings: Arc<dyn BindingStore>,
@@ -63,7 +63,7 @@ impl Actor for BotActor {
     async fn on_start(init: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         Ok(Self {
             spec: init.spec,
-            provider: init.provider,
+            providers: init.providers,
             conversation: init.conversation,
             services: init.services,
             bindings: init.bindings,
@@ -189,7 +189,7 @@ impl BotActor {
         self.active = true;
         let runtime = BotRuntime {
             spec: self.spec.clone(),
-            provider: self.provider.clone(),
+            providers: self.providers.clone(),
             conversation: self.conversation.clone(),
             services: self.services.clone(),
             bindings: self.bindings.clone(),

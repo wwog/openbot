@@ -4,6 +4,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type {
+  BotRecordWire,
+  CreateBotInput,
   ModelDefaultsWire,
   SessionInfoWire,
   WorkspaceClient,
@@ -21,9 +23,24 @@ function session(id: string): SessionInfoWire {
   };
 }
 
+function bot(id: string): BotRecordWire {
+  return {
+    profile: {
+      id,
+      name: `bot-${id}`,
+      soul: 'soul',
+      discovery: { description: 'desc', tags: [] },
+      agent: { id: 'coder', version: 1 },
+    },
+    created_at_ms: 1,
+    updated_at_ms: 1,
+  };
+}
+
 function fakeClient(overrides: Partial<WorkspaceClient> = {}): WorkspaceClient {
   return {
     listBots: async () => [],
+    createBot: async (input: CreateBotInput) => bot(`created-${input.name}`),
     listProjects: async () => [],
     listSessions: async () => [],
     getServerInfo: async () => ({
@@ -96,6 +113,43 @@ describe('useWorkspace', () => {
       'created',
       'old',
     ]);
+  });
+
+  it('prepends a created bot and surfaces creation failures', async () => {
+    const client = fakeClient({ listBots: async () => [bot('old')] });
+    const { result } = renderHook(() => useWorkspace(client));
+    await waitFor(() => expect(result.current.bots).toHaveLength(1));
+
+    await act(async () => {
+      const created = await result.current.createBot({
+        name: 'Sentry',
+        soul: 'soul',
+        description: 'desc',
+      });
+      expect(created.profile.name).toBe('bot-created-Sentry');
+    });
+    expect(result.current.bots.map((item) => item.profile.id)).toEqual([
+      'created-Sentry',
+      'old',
+    ]);
+
+    const failing = fakeClient({
+      createBot: async () => {
+        throw new Error('名称已存在');
+      },
+    });
+    const failingHook = renderHook(() => useWorkspace(failing));
+    await waitFor(() => expect(failingHook.result.current.loading).toBe(false));
+    await act(async () => {
+      await expect(
+        failingHook.result.current.createBot({
+          name: 'Sentry',
+          soul: 'soul',
+          description: 'desc',
+        }),
+      ).rejects.toThrow('名称已存在');
+    });
+    expect(failingHook.result.current.error).toBe('名称已存在');
   });
 
   it('reports load failures without dropping previous data', async () => {

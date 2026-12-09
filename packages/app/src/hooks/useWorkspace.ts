@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotRecordWire,
+  CreateBotInput,
   CreateSessionInput,
   ProjectRecordWire,
   SessionInfoWire,
@@ -20,6 +21,8 @@ export interface WorkspaceData {
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  /** 创建失败会抛出原错误；新建表单需要就地展示服务端文案。 */
+  createBot: (input: CreateBotInput) => Promise<BotRecordWire>;
   createSession: (input: CreateSessionInput) => Promise<SessionInfoWire | null>;
   createProject: (
     name: string,
@@ -69,6 +72,25 @@ export function useWorkspace(client: WorkspaceClient | null): WorkspaceData {
     const timer = window.setInterval(() => void refresh(), REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [client, refresh]);
+
+  const createBot = useCallback(
+    async (input: CreateBotInput) => {
+      if (!client) throw new Error('网关未连接');
+      try {
+        const created = await client.createBot(input);
+        setBots((previous) => [
+          created,
+          ...previous.filter((item) => item.profile.id !== created.profile.id),
+        ]);
+        setError(null);
+        return created;
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : '创建机器人失败');
+        throw failure;
+      }
+    },
+    [client],
+  );
 
   const createSession = useCallback(
     async (input: CreateSessionInput) => {
@@ -145,6 +167,7 @@ export function useWorkspace(client: WorkspaceClient | null): WorkspaceData {
     loading,
     error,
     refresh,
+    createBot,
     createSession,
     createProject,
     setProjectMemory,

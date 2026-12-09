@@ -10,10 +10,9 @@ use kameo::actor::{Actor, ActorRef};
 use kameo::message::{Context, Message};
 use openbot_core::{
     BotId, BotProfile, BotThreadEventKind, BotTurnId, CancelReason, ClientMsgId, Clock,
-    ConversationId, SessionId,
+    ConversationId, ModelRef, SessionId,
 };
 use openbot_memory::SharedMemoryStore;
-use openbot_model::ModelProvider;
 use openbot_store::{ConversationStore, SharedBotRegistry, SharedBotThreadLog};
 use tokio_util::sync::CancellationToken;
 
@@ -25,13 +24,16 @@ use super::messages::{
 };
 use super::tools::BotMessenger;
 use super::worker::{ProfileBotRuntime, run_turn};
+use crate::agent::ProviderResolver;
 use crate::bot::services::BotServices;
 
 /// Profile Bot actor 启动参数。
 pub struct ProfileBotInit {
     pub profile: Arc<BotProfile>,
     pub thread_id: ConversationId,
-    pub provider: Arc<dyn ModelProvider>,
+    /// 注册 Agent 的模型；每 turn 重新解析，避免缓存旧密钥。
+    pub model: ModelRef,
+    pub providers: Arc<dyn ProviderResolver>,
     pub conversations: Arc<dyn ConversationStore>,
     pub memory: SharedMemoryStore,
     pub chain: Arc<ChainLedger>,
@@ -64,7 +66,8 @@ struct ActiveTurn {
 pub struct ProfileBotActor {
     profile: Arc<BotProfile>,
     thread_id: ConversationId,
-    provider: Arc<dyn ModelProvider>,
+    model: ModelRef,
+    providers: Arc<dyn ProviderResolver>,
     conversations: Arc<dyn ConversationStore>,
     memory: SharedMemoryStore,
     chain: Arc<ChainLedger>,
@@ -88,7 +91,8 @@ impl Actor for ProfileBotActor {
         Ok(Self {
             profile: init.profile,
             thread_id: init.thread_id,
-            provider: init.provider,
+            model: init.model,
+            providers: init.providers,
             conversations: init.conversations,
             memory: init.memory,
             chain: init.chain,
@@ -425,7 +429,8 @@ impl ProfileBotActor {
             turn_id: queued.turn_id.clone(),
             envelope: queued.envelope,
             terminal,
-            provider: self.provider.clone(),
+            model: self.model.clone(),
+            providers: self.providers.clone(),
             conversations: self.conversations.clone(),
             memory: self.memory.clone(),
             chain: self.chain.clone(),

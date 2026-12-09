@@ -243,8 +243,24 @@ export interface CreateSessionInput {
   cwd?: string;
 }
 
+/** 创建 Bot Profile 的输入；字段与网关 `POST /api/bots` 一一对应。 */
+export interface CreateBotInput {
+  name: string;
+  soul: string;
+  description: string;
+  tags?: string[];
+  level?: number;
+  visibility?: 'public' | 'scope' | 'private';
+  scope?: string;
+  agentId?: string;
+  agentVersion?: number;
+  workspace?: string;
+  plugins?: string[];
+}
+
 export interface WorkspaceClient {
   listBots(): Promise<BotRecordWire[]>;
+  createBot(input: CreateBotInput): Promise<BotRecordWire>;
   listProjects(): Promise<ProjectRecordWire[]>;
   listSessions(): Promise<SessionInfoWire[]>;
   getServerInfo(): Promise<ServerInfoWire>;
@@ -365,6 +381,23 @@ export function createWorkspaceClient(apiBase: string): WorkspaceClient {
 
   return {
     listBots: () => request<BotRecordWire[]>('/api/bots'),
+    createBot: (input) =>
+      request<BotRecordWire>('/api/bots', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: input.name,
+          soul: input.soul,
+          description: input.description,
+          tags: input.tags ?? [],
+          level: input.level,
+          visibility: input.visibility,
+          scope: input.scope,
+          agent_id: input.agentId,
+          agent_version: input.agentVersion,
+          workspace: input.workspace,
+          plugins: input.plugins ?? [],
+        }),
+      }),
     listProjects: () => request<ProjectRecordWire[]>('/api/projects'),
     listSessions: () => request<SessionInfoWire[]>('/api/sessions?include_bot=true'),
     getServerInfo: () => request<ServerInfoWire>('/api/server'),

@@ -165,3 +165,48 @@ fn latest_returns_highest_version() {
         .expect("latest");
     assert_eq!(latest.version, 3);
 }
+
+/// 带默认模型的 resolver；静态实现默认返回 None。
+struct DefaultedResolver {
+    inner: StaticProviderResolver,
+    default: Option<ModelRef>,
+}
+
+impl ProviderResolver for DefaultedResolver {
+    fn resolve(&self, model: &ModelRef) -> Result<Arc<dyn ModelProvider>, AgentError> {
+        self.inner.resolve(model)
+    }
+
+    fn default_model(&self) -> Option<ModelRef> {
+        self.default.clone()
+    }
+}
+
+#[test]
+fn stale_turn_model_falls_back_to_current_default() {
+    let mut inner = StaticProviderResolver::new();
+    inner.register(
+        "deepseek",
+        "deepseek-flash",
+        Arc::new(FakeModelProvider::single_text("ok")),
+    );
+    let resolver = DefaultedResolver {
+        inner,
+        default: Some(ModelRef::new("deepseek", "deepseek-flash")),
+    };
+    let provider =
+        resolve_turn_provider(&resolver, &ModelRef::new("deepseek", "removed")).expect("fallback");
+    let _ = provider;
+}
+
+#[test]
+fn missing_model_without_default_is_an_error() {
+    let resolver = DefaultedResolver {
+        inner: StaticProviderResolver::new(),
+        default: None,
+    };
+    let error = resolve_turn_provider(&resolver, &ModelRef::new("deepseek", "removed"))
+        .err()
+        .expect("unavailable");
+    assert!(matches!(error, AgentError::ProviderUnavailable(_)));
+}

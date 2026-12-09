@@ -2,6 +2,7 @@
 // 只做字段改名与状态归一，不推断权限、不发起请求；标题等展示规则集中在这里。
 
 import type {
+  AgentAvatarView,
   AgentBotView,
   AgentProjectView,
   AgentSessionView,
@@ -26,7 +27,10 @@ export function botIdOf(session: SessionInfoWire): string | null {
   return session.owner.kind === 'bot' ? session.owner.bot_id : null;
 }
 
-export function toBotView(record: BotRecordWire): AgentBotView {
+export function toBotView(
+  record: BotRecordWire,
+  avatar?: AgentAvatarView,
+): AgentBotView {
   return {
     id: record.profile.id,
     name: record.profile.name,
@@ -34,6 +38,7 @@ export function toBotView(record: BotRecordWire): AgentBotView {
     status: 'online',
     preview: record.profile.soul,
     lastActiveAt: record.updated_at_ms,
+    ...(avatar ? { avatar } : {}),
   };
 }
 

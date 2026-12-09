@@ -122,12 +122,7 @@ pub async fn discover_models(
         .key_for(draft.id.as_deref(), draft.api_key.as_deref())
         .ok_or_else(|| ApiError::bad_request("缺少 API Key", "填写 API Key 后重试"))?;
     let client = http_client()?;
-    let base = draft.base_url.trim().trim_end_matches('/');
-    let urls = if draft.api == "anthropic" {
-        vec![format!("{base}/v1/models"), format!("{base}/models")]
-    } else {
-        vec![format!("{base}/models")]
-    };
+    let urls = discovery_urls(&draft.api, &draft.base_url);
     let mut last_error = "上游未返回模型列表".to_owned();
     for url in urls {
         match fetch_models(&client, &draft.api, &url, &key).await {
@@ -172,6 +167,58 @@ pub async fn test_model(
         ok: result.is_ok(),
         error: result.err(),
     }))
+}
+
+/// 生成模型发现候选地址。
+/// Base URL 常带 `/anthropic`、`/v1` 甚至完整端点（`/chat/completions`），
+/// 直接拼 `/models` 会打到不存在的路径：DeepSeek 的模型列表在站点根，
+/// 不在 `/anthropic` 下。因此先剥离端点后缀并派生父级根地址，再按协议
+/// 依次尝试；最多 3 个 base，避免对不存在的路径发太多请求。
+fn discovery_urls(api: &str, base_url: &str) -> Vec<String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let without_endpoint = trimmed
+        .strip_suffix("/chat/completions")
+        .or_else(|| trimmed.strip_suffix("/completions"))
+        .or_else(|| trimmed.strip_suffix("/responses"))
+        .or_else(|| trimmed.strip_suffix("/messages"))
+        .unwrap_or(trimmed);
+    let mut bases = Vec::new();
+    push_unique(&mut bases, without_endpoint);
+    let mut index = 0;
+    while index < bases.len() {
+        let base = bases[index].clone();
+        if let Some(root) = base.strip_suffix("/anthropic") {
+            push_unique(&mut bases, root);
+        }
+        if let Some(root) = base.strip_suffix("/v1") {
+            push_unique(&mut bases, root);
+        }
+        index += 1;
+    }
+
+    let mut urls = Vec::new();
+    for base in bases {
+        // base 已带版本段时只补 `/models`，否则按协议优先尝试规范路径。
+        if base.ends_with("/v1") {
+            push_unique(&mut urls, &format!("{base}/models"));
+            continue;
+        }
+        let paths: &[&str] = if api == "anthropic" {
+            &["/v1/models", "/models"]
+        } else {
+            &["/models", "/v1/models"]
+        };
+        for path in paths {
+            push_unique(&mut urls, &format!("{base}{path}"));
+        }
+    }
+    urls
+}
+
+fn push_unique(list: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !list.iter().any(|item| item == value) {
+        list.push(value.to_owned());
+    }
 }
 
 fn http_client() -> Result<reqwest::Client, ApiError> {
@@ -285,3 +332,7 @@ fn snippet(text: &str) -> String {
     }
     value
 }
+
+#[cfg(test)]
+#[path = "settings_test.rs"]
+mod tests;

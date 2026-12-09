@@ -27,6 +27,7 @@ export interface WorkspaceSidebarProps {
   onSelectProject: (project: AgentProjectView) => void;
   onSelectSession: (session: AgentSessionView) => void;
   onSelectSettings: (section: SettingsSection) => void;
+  onNewBot: () => void;
   onNewSession: () => void;
 }
 
@@ -69,7 +70,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
     return map;
   }, [sessions]);
 
-  // Bot 没有会话概念：只有项目页能新建 Session。
+  // 两个列表各有自己的「+」：机器人页新建 Bot，项目页新建 Session。
   const actions =
     tab === 'projects' ? (
       <button
@@ -78,6 +79,16 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         aria-label={t('sidebar.newSession')}
         title={t('sidebar.newSession')}
         onClick={props.onNewSession}
+      >
+        <Codroid.PlusIcon size={16} />
+      </button>
+    ) : tab === 'chats' ? (
+      <button
+        type="button"
+        className="ob-iconButton"
+        aria-label={t('sidebar.newBot')}
+        title={t('sidebar.newBot')}
+        onClick={props.onNewBot}
       >
         <Codroid.PlusIcon size={16} />
       </button>

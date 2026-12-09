@@ -1,7 +1,7 @@
 // WorkspaceSidebar 的测试：机器人 tab 只有平铺的 bot，自由会话只在项目 tab。
 // 只验证列表构成与「新建会话」的可见性；选中态与回调由 App 编排。
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   Codroid,
@@ -58,6 +58,7 @@ function renderSidebar(overrides: Partial<WorkspaceSidebarProps> = {}) {
     onSelectProject: vi.fn(),
     onSelectSession: vi.fn(),
     onSelectSettings: vi.fn(),
+    onNewBot: vi.fn(),
     onNewSession: vi.fn(),
     ...overrides,
   };
@@ -78,6 +79,15 @@ describe('WorkspaceSidebar', () => {
   it('hides the new session action on the bots tab', () => {
     renderSidebar({ tab: 'chats' });
 
+    expect(screen.queryByTitle(Codroid.t('sidebar.newSession'))).toBeNull();
+  });
+
+  it('offers the new bot action on the bots tab', () => {
+    const onNewBot = vi.fn();
+    renderSidebar({ tab: 'chats', onNewBot });
+
+    fireEvent.click(screen.getByTitle(Codroid.t('sidebar.newBot')));
+    expect(onNewBot).toHaveBeenCalledTimes(1);
     expect(screen.queryByTitle(Codroid.t('sidebar.newSession'))).toBeNull();
   });
 

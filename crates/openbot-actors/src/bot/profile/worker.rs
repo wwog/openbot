@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kameo::actor::ActorRef;
 use openbot_core::{
     BotProfile, BotThreadEventKind, BotThreadMessageRole, BotTurnId, ClientMsgId, Clock,
-    ConversationId, TraceId,
+    ConversationId, ModelRef, TraceId,
 };
 use openbot_memory::{
     MemoryDraft, MemoryProvenance, MemoryScope, SharedMemoryStore, extract_turn_candidates,
@@ -26,6 +26,7 @@ use super::chain::{ChainEnvelope, ChainLedger};
 use super::context::build_request;
 use super::messages::Derived;
 use super::tools::{BotMessenger, BotToolDeps, BotToolRegistry, visible_to};
+use crate::agent::{ProviderResolver, resolve_turn_provider};
 use crate::bot::services::BotServices;
 
 /// Worker 依赖；可克隆，task 持有。
@@ -37,7 +38,9 @@ pub struct ProfileBotRuntime {
     pub envelope: ChainEnvelope,
     /// 终态闸门；与 actor 的 Stop/on_stop 竞争，只有第一个终态能发布。
     pub terminal: Arc<AtomicBool>,
-    pub provider: Arc<dyn ModelProvider>,
+    /// 注册 Agent 的模型；每 turn 重新解析，避免缓存旧密钥。
+    pub model: ModelRef,
+    pub providers: Arc<dyn ProviderResolver>,
     pub conversations: Arc<dyn ConversationStore>,
     pub memory: SharedMemoryStore,
     pub chain: Arc<ChainLedger>,
@@ -188,6 +191,15 @@ pub async fn run_turn(
     runtime
         .log_event(Some(turn_id.clone()), None, BotThreadEventKind::TurnStarted)
         .await;
+    let provider = match resolve_turn_provider(runtime.providers.as_ref(), &runtime.model) {
+        Ok(provider) => provider,
+        Err(error) => {
+            runtime
+                .failed(turn_id.clone(), format!("模型不可用: {error}"), false)
+                .await;
+            return;
+        }
+    };
     let memories = runtime
         .memory
         .recall(
@@ -285,7 +297,7 @@ pub async fn run_turn(
             turn_id: turn_id.clone(),
             step,
         });
-        let response = match sample_once(&runtime.provider, request.clone(), &cancel).await {
+        let response = match sample_once(&provider, request.clone(), &cancel).await {
             Ok(response) => response,
             Err(_) if cancel.is_cancelled() => {
                 runtime.stopped(turn_id.clone(), "cancelled").await;
@@ -411,7 +423,7 @@ async fn remember_user_text(runtime: &ProfileBotRuntime, text: &str, now_ms: u64
                     turn_id: None,
                     message_id: None,
                     bot_id: Some(runtime.profile.id.clone()),
-                    model: None,
+                    model: Some(runtime.model.model.clone()),
                 },
                 created_at_ms: now_ms,
                 tags: Vec::new(),

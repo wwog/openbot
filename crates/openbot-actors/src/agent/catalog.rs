@@ -71,6 +71,21 @@ impl ProviderResolver for StaticProviderResolver {
     }
 }
 
+/// turn 级 provider 解析：请求模型失效时回退当前默认模型。
+/// Bot actor 不缓存 provider，设置页保存的密钥/模型下一条消息即可生效。
+pub fn resolve_turn_provider(
+    providers: &dyn ProviderResolver,
+    requested: &ModelRef,
+) -> Result<Arc<dyn ModelProvider>, AgentError> {
+    match providers.resolve(requested) {
+        Ok(provider) => Ok(provider),
+        Err(original) => match providers.default_model() {
+            Some(fallback) => providers.resolve(&fallback).map_err(|_| original),
+            None => Err(original),
+        },
+    }
+}
+
 /// 不可变能力快照；session 激活时拿一次，之后直接调用。
 #[derive(Clone)]
 pub struct ResolvedAgent {

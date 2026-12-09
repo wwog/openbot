@@ -423,20 +423,12 @@ impl Message<EnsureBot> for SupervisorActor {
                 result: Err(SupervisorError::BotNotRegistered(msg.bot_id.clone())),
             };
         };
-        let provider = match self.deps.providers.resolve(&spec.model) {
-            Ok(provider) => provider,
-            Err(error) => {
-                return EnsureBotReply {
-                    result: Err(SupervisorError::Agent(error)),
-                };
-            }
-        };
         let services: Arc<dyn BotServices> = Arc::new(SupervisorBotServices {
             supervisor: ctx.actor_ref().clone(),
         });
         let actor = BotActor::spawn(BotInit {
             spec,
-            provider,
+            providers: self.deps.providers.clone(),
             conversation: msg.conversation.clone(),
             services,
             bindings: self.bot_deps.bindings.clone(),
@@ -478,14 +470,6 @@ impl Message<EnsureProfileBot> for SupervisorActor {
                 ))),
             };
         };
-        let provider = match self.deps.providers.resolve(&agent_spec.model) {
-            Ok(provider) => provider,
-            Err(error) => {
-                return EnsureProfileBotReply {
-                    result: Err(SupervisorError::Agent(error)),
-                };
-            }
-        };
         let services: Arc<dyn BotServices> = Arc::new(SupervisorBotServices {
             supervisor: ctx.actor_ref().clone(),
         });
@@ -500,7 +484,8 @@ impl Message<EnsureProfileBot> for SupervisorActor {
         let actor = ProfileBotActor::spawn(ProfileBotInit {
             profile: msg.profile,
             thread_id: msg.thread_id.clone(),
-            provider,
+            model: agent_spec.model.clone(),
+            providers: self.deps.providers.clone(),
             conversations: self.bot_deps.conversations.clone(),
             memory: self.bot_deps.memory.clone(),
             chain: self.bot_deps.chain.clone(),

@@ -59,111 +59,6 @@
   font-size: var(--fs-xs);
 }
 
-.modeRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.avatarRow {
-  /* 固定六列；表情数量变化时按整行排开，不留孤儿。 */
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 42px));
-  gap: 8px;
-}
-
-/* 20 种形状排成两行，每行 10 个。 */
-.shapeRow {
-  display: grid;
-  grid-template-columns: repeat(10, minmax(0, 38px));
-  gap: 6px;
-}
-
-.avatarOption,
-.shapeOption {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px;
-  border-radius: 14px;
-  transition:
-    background 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.avatarOption:hover,
-.shapeOption:hover {
-  background: var(--fill-quaternary);
-}
-
-.avatarOption[data-selected="true"],
-.shapeOption[data-selected="true"] {
-  background: var(--fill-tertiary);
-  box-shadow: 0 0 0 2px var(--accent-line);
-}
-
-.eyeRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.eyeOption {
-  display: inline-flex;
-  height: 34px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px 0 5px;
-  border-radius: var(--r-pill);
-  color: var(--text-secondary);
-  font-size: var(--fs-xs);
-}
-
-.eyeOption:hover {
-  background: var(--fill-quaternary);
-  color: var(--text-primary);
-}
-
-.eyeOption[data-selected="true"] {
-  background: var(--fill-tertiary);
-  color: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--accent-line);
-}
-
-.colorRow {
-  display: flex;
-  gap: 10px;
-  padding-top: 2px;
-}
-
-.colorOption {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--r-pill);
-  transition: box-shadow 140ms ease;
-}
-
-/* 透明选项：用一条斜线表示“无色块”，而不是展示某个底色。 */
-.colorOptionTransparent {
-  border: 1px solid var(--glass-border);
-  background:
-    linear-gradient(
-      135deg,
-      transparent 46%,
-      var(--text-tertiary) 46%,
-      var(--text-tertiary) 54%,
-      transparent 54%
-    ),
-    var(--glass-bg);
-}
-
-.colorOption[data-selected="true"] {
-  box-shadow:
-    0 0 0 2px var(--bg-main),
-    0 0 0 4px var(--accent-line);
-}
-
 .row {
   display: flex;
   align-items: center;
@@ -185,6 +80,13 @@
 
 .rowHint {
   color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}
+
+.fieldError {
+  margin-top: -6px;
+  color: var(--danger, #e5484d);
   font-size: var(--fs-2xs);
   line-height: 1.4;
 }

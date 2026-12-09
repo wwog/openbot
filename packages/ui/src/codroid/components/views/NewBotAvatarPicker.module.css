@@ -1,0 +1,109 @@
+.modeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.groupLabel {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+
+.avatarRow {
+  /* 固定六列；表情数量变化时按整行排开，不留孤儿。 */
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 42px));
+  gap: 8px;
+}
+
+.avatarOption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px;
+  border-radius: 14px;
+  transition:
+    background 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.avatarOption:hover {
+  background: var(--fill-quaternary);
+}
+
+.avatarOption[data-selected="true"] {
+  background: var(--fill-tertiary);
+  box-shadow: 0 0 0 2px var(--accent-line);
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}
+
+/* 图片头像：预览、操作键与说明排成一行，窄屏自动换行。 */
+.imageRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.imageActions {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.imageButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fileInput {
+  display: none;
+}
+
+.colorRow {
+  display: flex;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.colorOption {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  transition: box-shadow 140ms ease;
+}
+
+/* 透明选项：用一条斜线表示“无色块”，而不是展示某个底色。 */
+.colorOptionTransparent {
+  border: 1px solid var(--glass-border);
+  background:
+    linear-gradient(
+      135deg,
+      transparent 46%,
+      var(--text-tertiary) 46%,
+      var(--text-tertiary) 54%,
+      transparent 54%
+    ),
+    var(--glass-bg);
+}
+
+.colorOption[data-selected="true"] {
+  box-shadow:
+    0 0 0 2px var(--bg-main),
+    0 0 0 4px var(--accent-line);
+}
+
+.error {
+  margin: 0;
+  color: var(--danger, #e5484d);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}

@@ -5,17 +5,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Codroid,
+  type AgentNewBotDraft,
   type AgentRoutePage,
   type AgentSessionView,
 } from '@openbot/ui';
 import { useServerConfig } from './hooks/useServerConfig';
 import { useModelSettings } from './hooks/useModelSettings';
 import { useServerInfo } from './hooks/useServerInfo';
+import { useBotAvatars } from './hooks/useBotAvatars';
 import { useBotThread } from './hooks/useBotThread';
 import { useSessionStream } from './hooks/useSessionStream';
 import { useUiPreferences } from './hooks/useUiPreferences';
 import { useWorkspace } from './hooks/useWorkspace';
 import { useWorkspaceClient } from './hooks/useWorkspaceClient';
+import { draftToAvatar, draftToCreateBotInput } from './domain/botDraft';
 import {
   sessionTitle,
   toBotView,
@@ -39,11 +42,13 @@ export function App() {
   const serverInfo = useServerInfo(client);
   const preferences = useUiPreferences();
   const modelState = useModelSettings(client);
+  const botAvatars = useBotAvatars();
   const en = preferences.locale === 'en';
 
   const [tab, setTab] = useState<WorkspaceTab>('chats');
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [newBotOpen, setNewBotOpen] = useState(false);
   const [pushedSessionId, setPushedSessionId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
@@ -61,7 +66,13 @@ export function App() {
     [workspace.sessions],
   );
 
-  const botViews = useMemo(() => workspace.bots.map(toBotView), [workspace.bots]);
+  const botViews = useMemo(
+    () =>
+      workspace.bots.map((bot) =>
+        toBotView(bot, botAvatars.avatars[bot.profile.id]),
+      ),
+    [workspace.bots, botAvatars.avatars],
+  );
   const projectViews = useMemo(
     () => workspace.projects.map(toProjectView),
     [workspace.projects],
@@ -149,16 +160,19 @@ export function App() {
   const changeTab = (next: WorkspaceTab) => {
     setTab(next);
     if (next !== 'projects') setPushedSessionId(null);
+    if (next !== 'chats') setNewBotOpen(false);
   };
 
   const selectBot = (botId: string) => {
     setTab('chats');
+    setNewBotOpen(false);
     setPushedSessionId(null);
     setSelectedBotId(botId);
   };
 
   const selectProject = (projectId: string) => {
     setTab('projects');
+    setNewBotOpen(false);
     setPushedSessionId(null);
     setSelectedProjectId(projectId);
   };
@@ -167,8 +181,23 @@ export function App() {
   const openSession = (sessionId: string) => {
     const info = workspace.sessions.find((session) => session.session_id === sessionId);
     setTab('projects');
+    setNewBotOpen(false);
     setSelectedProjectId(info?.project_id ?? null);
     setPushedSessionId(sessionId);
+  };
+
+  // 新建机器人压在机器人页之上；取消或创建成功后整页出栈。
+  const openNewBot = () => {
+    setTab('chats');
+    setPushedSessionId(null);
+    setNewBotOpen(true);
+  };
+
+  const createBot = async (draft: AgentNewBotDraft) => {
+    const created = await workspace.createBot(draftToCreateBotInput(draft));
+    botAvatars.setAvatar(created.profile.id, draftToAvatar(draft));
+    setNewBotOpen(false);
+    setSelectedBotId(created.profile.id);
   };
 
   // Bot 不建会话：只有项目页能新建 Session，agent 用服务端默认。
@@ -182,6 +211,10 @@ export function App() {
   };
 
   const popRoute = () => {
+    if (newBotOpen) {
+      setNewBotOpen(false);
+      return;
+    }
     if (pushedSessionId) {
       setPushedSessionId(null);
       return;
@@ -229,52 +262,35 @@ export function App() {
     };
   };
 
+  // 设置页与 Codroid 一致，直接铺在主区域：页面自带头部（标题 / 副标题 /
+  // 右侧操作）承担拖拽区与操作区，不再经过路由栈胶囊。
+  const settingsNode =
+    tab === 'settings' ? (
+      <SettingsPage
+        section={settingsSection}
+        apiBase={config.apiBase}
+        connected={stream.connected}
+        error={workspace.error}
+        botCount={workspace.bots.length}
+        projectCount={workspace.projects.length}
+        sessionCount={activeSessions.length}
+        archivedCount={archivedSessions.length}
+        archived={archivedItems}
+        projects={projectViews.map((project) => ({
+          id: project.id,
+          name: project.name,
+        }))}
+        preferences={preferences}
+        modelState={modelState}
+        info={serverInfo.info}
+        infoLoading={serverInfo.loading}
+        infoError={serverInfo.error}
+        onReloadInfo={serverInfo.reload}
+      />
+    ) : null;
+
   const pages: AgentRoutePage[] = [];
-  if (tab === 'settings') {
-    const settingsTitles: Record<SettingsSection, string> =
-      preferences.locale === 'en'
-        ? {
-            appearance: 'Appearance',
-            models: 'Models',
-            archived: 'Archived chats',
-            debug: 'Debug',
-            about: 'About',
-          }
-        : {
-            appearance: '外观',
-            models: '模型',
-            archived: '已归档的聊天',
-            debug: '调试',
-            about: '关于',
-          };
-    pages.push({
-      key: 'settings',
-      capsule: { title: settingsTitles[settingsSection] },
-      node: (
-        <SettingsPage
-          section={settingsSection}
-          apiBase={config.apiBase}
-          connected={stream.connected}
-          error={workspace.error}
-          botCount={workspace.bots.length}
-          projectCount={workspace.projects.length}
-          sessionCount={activeSessions.length}
-          archivedCount={archivedSessions.length}
-          archived={archivedItems}
-          projects={projectViews.map((project) => ({
-            id: project.id,
-            name: project.name,
-          }))}
-          preferences={preferences}
-          modelState={modelState}
-          info={serverInfo.info}
-          infoLoading={serverInfo.loading}
-          infoError={serverInfo.error}
-          onReloadInfo={serverInfo.reload}
-        />
-      ),
-    });
-  } else if (tab === 'projects') {
+  if (tab === 'projects') {
     if (selectedProject) {
       const projectSessions = sessionViews.filter(
         (session) => session.projectId === selectedProject.id,
@@ -317,6 +333,7 @@ export function App() {
       capsule: {
         title: selectedBot.profile.name,
         subtitle: selectedBot.profile.discovery.description,
+        avatar: botAvatars.avatars[selectedBot.profile.id],
         avatarId: selectedBot.profile.id,
         avatarName: selectedBot.profile.name,
         status: botThread.busy ? 'busy' : 'online',
@@ -340,6 +357,22 @@ export function App() {
           onStop={() => void botThread.stop()}
           onOpenSession={openSession}
           resetKey={selectedBot.profile.id}
+        />
+      ),
+    });
+  }
+
+  // 新建机器人页永远压在栈顶；机器人页在下面，返回时回到原来的对话。
+  if (newBotOpen && tab === 'chats') {
+    pages.push({
+      key: 'new-bot',
+      capsule: {
+        title: en ? 'New bot' : '新建机器人',
+      },
+      node: (
+        <Codroid.NewBotView
+          onCreate={createBot}
+          onCancel={() => setNewBotOpen(false)}
         />
       ),
     });
@@ -396,6 +429,7 @@ export function App() {
         setSettingsSection(section);
         setTab('settings');
       }}
+      onNewBot={openNewBot}
       onNewSession={() => void startSession(selectedProjectId ?? undefined)}
     />
   );
@@ -413,24 +447,28 @@ export function App() {
           sidebar={sidebar}
         >
           <div className="ob-mainPane">
-            <div className="ob-stack">
-              <Codroid.RouteStack
-                pages={pages}
-                onBack={pages.length > 1 ? popRoute : undefined}
-                empty={empty}
-              />
-              {!panelOpen ? (
-                <button
-                  type="button"
-                  className="ob-panelToggle"
-                  aria-label={en ? 'Open session panel' : '打开会话面板'}
-                  title={en ? 'Session panel' : '会话面板'}
-                  onClick={() => setPanelOpen(true)}
-                >
-                  <Codroid.PanelRightIcon size={16} />
-                </button>
-              ) : null}
-            </div>
+            {settingsNode ? (
+              <div className="ob-settingsPane">{settingsNode}</div>
+            ) : (
+              <div className="ob-stack">
+                <Codroid.RouteStack
+                  pages={pages}
+                  onBack={pages.length > 1 ? popRoute : undefined}
+                  empty={empty}
+                />
+                {!panelOpen ? (
+                  <button
+                    type="button"
+                    className="ob-panelToggle"
+                    aria-label={en ? 'Open session panel' : '打开会话面板'}
+                    title={en ? 'Session panel' : '会话面板'}
+                    onClick={() => setPanelOpen(true)}
+                  >
+                    <Codroid.PanelRightIcon size={16} />
+                  </button>
+                ) : null}
+              </div>
+            )}
             {panelOpen ? (
               <DispatchPanel
                 tasks={tasks}

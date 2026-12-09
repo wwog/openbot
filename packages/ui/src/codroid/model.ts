@@ -58,8 +58,8 @@ export type RiskLevel = 'low' | 'medium' | 'high'
 
 export type PaneKey = 'nav' | 'sidebar' | 'inspector'
 
-/** 默认头像的眼睛样式。 */
-export type AvatarEyeStyle = 'single' | 'double' | 'round' | 'squint'
+/** 默认头像的眼睛样式；所有样式都是一对眼睛。 */
+export type AvatarEyeStyle = 'double' | 'round' | 'squint'
 
 /** 头像来源：图片、表情，或由形状 / 底色 / 眼睛组成的默认头像。 */
 export interface AvatarView {
@@ -70,7 +70,7 @@ export interface AvatarView {
   color?: string
   /** 非 emoji 头像的圆角形状索引（0–19）；省略时按 id 派生。 */
   shape?: number
-  /** 非 emoji 头像的眼睛样式；省略时单眼。 */
+  /** 非 emoji 头像的眼睛样式；省略时双眼。 */
   eye?: AvatarEyeStyle
 }
 

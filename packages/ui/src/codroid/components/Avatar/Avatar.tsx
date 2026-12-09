@@ -64,7 +64,7 @@ export interface AvatarProps {
   color?: string
   /** 显式形状索引（0–19）；省略时按 id 派生，保证同一 id 不会换脸。 */
   shape?: number
-  /** 眼睛样式；省略时单眼。 */
+  /** 眼睛样式；省略时双眼。 */
   eye?: AvatarEyeStyle
   /** 像素尺寸，默认 32。 */
   size?: number
@@ -79,8 +79,9 @@ export interface AvatarProps {
 }
 
 /**
- * 头像：图片、选择的 emoji，或按 id 派生的圆角色块，中间一只圆角矩形的眼睛。
+ * 头像：图片、选择的 emoji，或按 id 派生的圆角色块，中间一对圆角矩形的眼睛。
  *
+ * - 固定双眼：单眼看起来像独眼，不再提供单眼样式。
  * - 形状与颜色都由 id 稳定派生，同一机器人不会每次刷新换脸。
  * - 点击头像立刻眨一次。
  * - `running` 表示任务执行中，眨眼更频繁；`idleBlink` 表示静置时也偶尔眨。
@@ -91,7 +92,7 @@ export function Avatar({
   emoji,
   color,
   shape,
-  eye = 'single',
+  eye = 'double',
   size = 32,
   running = false,
   idleBlink = false,
@@ -123,9 +124,8 @@ export function Avatar({
     ...(color ? { '--avatar-color': color } : null),
   } as CSSProperties
 
-  // 双眼样式画两只；细眼是一条横线，不画瞳孔。
-  const eyeSides = eye === 'double' ? ['left', 'right'] : ['single']
-  const eyes = eyeSides.map((side) => (
+  // 所有样式都画一对眼睛；细眼是一条横线，不画瞳孔。
+  const eyes = ['left', 'right'].map((side) => (
     <span key={side} className={styles.eye}>
       {eye === 'squint' ? null : <span className={styles.pupil} />}
     </span>

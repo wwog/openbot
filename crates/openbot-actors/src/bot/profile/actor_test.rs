@@ -10,7 +10,7 @@ use openbot_core::{
     SessionTemplate, TurnId,
 };
 use openbot_memory::{MemoryScope, MemoryStore, MemoryStoreMemory};
-use openbot_model::{ModelProvider, ModelToolCall};
+use openbot_model::ModelToolCall;
 use openbot_store::{BotRegistry, InMemoryBotRegistry, MemoryConversationStore, SharedBotRegistry};
 use openbot_testkit::fake_model::{
     FakeExchange, FakeModelProvider, fake_capabilities, response_with_text,
@@ -196,14 +196,16 @@ fn init_with(
     Arc<MemoryConversationStore>,
 ) {
     let provider = Arc::new(FakeModelProvider::new(fake_capabilities(), exchanges));
-    let provider: Arc<dyn ModelProvider> = provider;
+    let mut providers = crate::agent::StaticProviderResolver::new();
+    providers.register("fake", "fake-model", provider);
     let conversations = Arc::new(MemoryConversationStore::new());
     let bus = Arc::new(ProfileBotBus::default());
     (
         ProfileBotInit {
             profile: profile(),
             thread_id: ConversationId::from_string("thread_1"),
-            provider,
+            model: ModelRef::new("fake", "fake-model"),
+            providers: Arc::new(providers),
             conversations: conversations.clone(),
             memory,
             chain: Arc::new(crate::bot::profile::chain::ChainLedger::new()),
